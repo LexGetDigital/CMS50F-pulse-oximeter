@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+
+# Data: never commit recordings or libraries (personal medical data)
+# (see "Privacy" in CLAUDE.md; tools/privacy_check.py enforces this on commit)
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+*.csv
+oximetry_*
+*.spo
+*.spo2
+*.spor
+exports/
+
+# SleepyHead reference material (third-party GPLv3 source + local build outputs)
+sleepyhead/
+build_sleepyhead/
+SleepyHead-dist/
+deps/
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

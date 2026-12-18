@@ -1,0 +1,205 @@
+# CLAUDE.md
+
+Guidance for maintaining this workspace. The active project is
+**`cms50-manager/`**, a Python app that downloads overnight SpO₂/pulse
+recordings from a Contec CMS50F oximeter and will produce a summary for a
+sleep doctor. Everything else is reference material.
+
+## Context that shapes decisions
+
+* **This is medical data that may inform a clinical evaluation.** A typical
+  use is screening overnight recordings for dips into the low 80s or lower,
+  which can indicate pauses in breathing. Accuracy and honesty beat polish:
+  * Never interpolate, smooth, or invent samples. A second with no reading is
+    stored as `(0, 0)` and exported as blank or `null`. It must never be shown
+    as a value.
+  * When a statistic depends on a definition, say which one. Examples: ODI
+    drop size and minimum length, whether "time below 90%" counts only valid
+    seconds, how stretches separated by gaps are handled.
+  * Don't present the numbers as a diagnosis. The report is for the clinician.
+* **Real data lives outside the repo** at `Documents\CMS50 Manager\library.db`
+  (the real Documents folder, which may be OneDrive-redirected; `store.documents_dir()` resolves it). Tests and
+  experiments must use `--library PATH`, the `CMS50_LIBRARY` environment
+  variable, or a temp file, and never the real library. Don't alter or delete
+  sessions in it unless the user asks.
+* **Never send a write command to the oximeter** without the user's explicit
+  go-ahead. Write commands are erase (`0xAE`), set clock (`0xB1`/`0xB2`), and
+  set device ID. Reading (`0xA2`–`0xAB`, `0xB0`) is safe.
+
+## Privacy: zero personal health data in the repo
+
+The repo is public. The standard is **zero personal data**: the only data in
+it is synthetic, plus anything derived from synthetic data.
+
+* Never commit recordings, libraries, exports, or anything derived from them:
+  no numbers, statistics, dates or times of recorded sessions, screenshots
+  or graphs made from them, and no anecdotes about the user's nights. This applies
+  to code comments, docs, tests, commit messages and PR text alike.
+* Explain design decisions in general terms ("ordinary jitter makes the max
+  baseline overcount"), not with results from recorded sessions. Recordings can
+  inform a decision locally; only the reasoning goes in the repo.
+* Tests and examples use generated data (`make_session`, `FakeOximeter`,
+  `random.Random(seed)`) with neutral dates. Screenshots or charts for docs must
+  be rendered from a synthetic library (`--library` pointing at a generated
+  file), never the real one.
+* Keep the user's medical context out of the repo entirely; the README
+  describes the use case generically.
+* `tools/privacy_check.py` runs as a pre-commit and commit-msg hook. It blocks
+  data files and phrases that point at recorded sessions, and also reads
+  personal terms from the untracked `.git/info/privacy-patterns`. It's a safety
+  net, not a substitute for checking: read the staged diff before committing.
+
+## Layout
+
+```
+cms50-manager/
+  CMS50 Manager.cmd     launcher: creates .venv on first run, starts the GUI (pythonw)
+  requirements.txt      pyserial only. Keep dependencies minimal (tkinter is stdlib).
+  cms50mgr/
+    protocol.py         serial protocol: packet framing, commands, download
+    store.py            SQLite library (Session, Library), sample packing
+    analysis.py         stats (compute -> Stats), CSV/JSON/summary export
+    service.py          device+library operations shared by CLI and GUI
+    cli.py              argparse CLI; no subcommand = GUI
+    gui.py              tkinter app; Chart is a hand-drawn Canvas (no matplotlib):
+                        min/max binning, shaded dips, wheel zoom, drag pan
+  tests/test_end_to_end.py   simulated CMS50F (FakeOximeter) + parser/library/export tests
+tools/privacy_check.py      commit hook: blocks data files and real-data references
+sleepyhead/             SleepyHead source (GPLv3), locally patched to build. Reference only.
+build_sleepyhead/, SleepyHead-dist/, deps/   SleepyHead build outputs + zlib. Reference only.
+exports/                a local SleepyHead CSV export (git-ignored). Leave it.
+```
+
+## Commands
+
+After cloning, install the privacy hooks once, from the repo root:
+`python tools/privacy_check.py --install`.
+
+Run from `cms50-manager/`, in PowerShell:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests   # tests (no device needed, ~8 s)
+.\.venv\Scripts\python.exe -m cms50mgr -v device           # talk to the real oximeter; -v dumps TX/RX
+.\.venv\Scripts\python.exe -m cms50mgr list                # sessions in the real library (read-only)
+.\.venv\Scripts\python.exe -m cms50mgr --library $env:TEMP\t.db gui   # GUI on a scratch library
+```
+
+* The venv's `python.exe` is a launcher that spawns a child process. To find
+  the GUI window, look it up by its title "CMS50 Manager", not by the
+  Start-Process PID.
+* A window screenshot needs `PrintWindow` through ctypes. PowerShell's
+  `System.Drawing` route failed here.
+
+## Protocol facts (verified on real hardware unless noted)
+
+* CP210x USB-UART, VID `10C4` / PID `EA60`, usually **COM3**, 115200 8N1, no
+  DTR/RTS dependence.
+* The **COM port exists whenever the cable is plugged in.** The oximeter
+  answers only while it's switched on. Total silence (no bytes at all) means
+  it's off or asleep, not a protocol bug. Check device state before debugging
+  code.
+* Commands are 9 bytes: `7D 81 <cmd> <a1> <a2> 80 80 80 80`, with args in the
+  low 7 bits. Replies are a type byte (< 0x20) plus a fixed-length payload,
+  with every payload byte ≥ 0x80. Payload byte 1 holds the stripped high bits
+  of the bytes after it. `PacketReader` resyncs on garbage.
+* The device reports `model "CMS50F"`, `vendor "Contec"`, `device_id "CMS50F"`,
+  and `user "user"`. The library de-duplicates on `(device_id, start)`.
+* Session duration: the raw value ÷ 2 equals the sample count (1 Hz). Session
+  data arrives as `0x0F` packets with 3 (SpO₂, pulse) pairs each, and the last
+  packet is padded. `pulse == 0xFF` or SpO₂ outside 1–100 means no reading.
+* There's no end-of-data marker, so the download ends after 2 s of silence.
+* Sessions **survive power-off and repeated downloads**, and read back
+  byte-identical. A new recording seems to replace the old one (the device held
+  one session in testing; overwrite behaviour not confirmed directly).
+* Not yet exercised on hardware: erase, set clock, multiple stored sessions,
+  and the `0x09` (CMS50I) data path.
+* A session date with year 0 means the model has no clock (per OSCAR's
+  loader; not seen on our device). `session_start` returns `None`, and
+  `service.download` dedupes such sessions on sample content.
+* OSCAR's loader also reads a user count with command `0xAD` (multi-user
+  devices). Its reply packet isn't known; probe with `-v` on hardware before
+  relying on it.
+
+### Bugs already hit (don't reintroduce)
+
+* `PacketReader.feed` must **return a list** and leftover packets must go into
+  `CMS50F.pending`. A lazy generator that's abandoned mid-iteration never trims
+  its buffer, so the next query receives the previous reply.
+* An incomplete packet at the end of the buffer must still be checked for
+  embedded type bytes. Otherwise a stray byte stalls the parser.
+* The desaturation baseline must be the **mean** of the preceding valid,
+  non-desaturated seconds, not the max. At 1% resolution, ordinary 1-2 point
+  jitter makes the max sit above the typical level, so normal readings count
+  as "dips" and the index comes out many times too high.
+* **Don't use a fixed whole-night baseline for dips** (OSCAR's default: 90th
+  percentile of the first hour, >=3 below for >=8 s). SpO₂ drifts 1-3 points
+  with sleep stage and position, and readings cluster within a few whole
+  percents, so the threshold lands inside the cluster. Moving the baseline by
+  one point then moves hours of readings in or out of "drops", and the index
+  swings by an order of magnitude. That measures drift, not breathing events.
+  Dips are judged against the level just before them.
+* **Don't count raw pulse swings** (e.g. >=5 bpm within 8 s). Normal
+  heart-rate variability produces many per hour. Pulse only matters as a
+  response to a dip; see `attach_pulse`. The 6 bpm threshold was chosen so
+  that random moments without a dip rarely meet the same test.
+
+## Device support policy
+
+The project will be published, and "CMS50" covers many incompatible devices.
+Be explicit:
+
+* `protocol.TESTED_MODELS` lists models verified end-to-end **on real
+  hardware**. Add a model only after a real download has been checked. A
+  successful handshake isn't enough. Any other model gets a warning in the CLI
+  and the GUI.
+* The support table in `cms50-manager/README.md` is the public statement.
+  Update it with every support change, and keep three buckets: verified,
+  untested (same protocol), not supported.
+* Never claim support from SleepyHead's lists alone. They show which protocol
+  family a device belongs to, not that it works with our code.
+* When generalizing (for example, adding the 19200-baud streaming protocol for
+  CMS50D+/E), keep each protocol in its own module behind a common interface,
+  and give `FakeOximeter`-style tests to each.
+
+## Licensing
+
+SleepyHead is GPLv3. `cms50mgr` is an **independent reimplementation** from
+protocol knowledge. Don't copy code from `sleepyhead/` into `cms50mgr`. Read
+it for facts, then write our own.
+
+## Conventions
+
+* Python 3.10, type hints, standard library first. Ask before adding a
+  dependency (pyserial is the only one).
+* Times are naive local datetimes from the oximeter clock, stored as ISO
+  strings.
+* Samples: `list[tuple[int, int]]` of (spo2, pulse) at 1 Hz, packed 2
+  bytes/sample in SQLite. Schema changes need a migration for the existing
+  `library.db`. Don't just change `SCHEMA`.
+* GUI work runs device I/O in a worker thread (`App._run`) and returns results
+  through the `events` queue. Never touch Tk from the worker.
+* Extend `tests/test_end_to_end.py` (and `FakeOximeter`) for protocol or
+  library changes. Real-device checks are manual (`-v device`), and the user
+  has to switch the oximeter on first.
+
+## Roadmap: doctor report (next major feature)
+
+The report is a **plain-text block** to paste into a message to a clinician,
+such as a patient-portal message. Design the layout by looking at real
+overnight data locally, but keep any examples in the repo synthetic.
+Likely contents, per session and in total:
+
+* Date, start/end, recorded time vs valid (artifact-free) time
+* SpO₂: mean, nadir (lowest value), time and % of valid time below 90%, 88%,
+  and 80%, and the **longest continuous stretch** below 90% and below 80%
+  (all in `analysis.compute`).
+* Desaturation index: ODI 3% and 4% per hour, with the definition stated, and
+  how many dips were followed by a pulse rise. The definitions are the
+  constants at the top of `analysis.py` and in `cms50-manager/README.md`.
+* Pulse: mean, min, max
+* Totals or averages across all nights, plus the worst night
+* Header with the device, date range, and number of nights
+
+Plain text must stay readable in a proportional font (portal message box), so
+use short labelled lines, not wide tables. Other ideas: erase-after-download
+with confirmation, and packaging as a single .exe.

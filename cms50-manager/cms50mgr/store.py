@@ -1,0 +1,156 @@
+"""SQLite-backed library of downloaded oximetry sessions."""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Optional
+
+Sample = tuple[int, int]  # (spo2 %, pulse bpm); (0, 0) = no reading
+
+
+def documents_dir() -> Path:
+    """The user's real Documents folder (follows OneDrive redirection)."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as k:
+            p = os.path.expandvars(winreg.QueryValueEx(k, "Personal")[0])
+            if os.path.isdir(p):
+                return Path(p)
+    except OSError:
+        pass
+    return Path.home() / "Documents"
+
+
+def default_library_path() -> Path:
+    env = os.environ.get("CMS50_LIBRARY")
+    if env:
+        return Path(env)
+    return documents_dir() / "CMS50 Manager" / "library.db"
+
+
+@dataclass
+class Session:
+    id: int
+    device_id: str
+    model: str
+    start: datetime
+    samples: list[Sample] = field(repr=False)
+    name: str = ""
+    notes: str = ""
+    downloaded_at: Optional[datetime] = None
+
+    @property
+    def duration_s(self) -> int:
+        return len(self.samples)
+
+    @property
+    def end(self) -> datetime:
+        return self.start + timedelta(seconds=len(self.samples))
+
+    @property
+    def title(self) -> str:
+        return self.name or self.start.strftime("%a %d %b %Y %H:%M")
+
+
+def pack(samples: list[Sample]) -> bytes:
+    out = bytearray(len(samples) * 2)
+    for i, (s, p) in enumerate(samples):
+        out[2 * i] = s & 0xFF
+        out[2 * i + 1] = p & 0xFF
+    return bytes(out)
+
+
+def unpack(blob: bytes) -> list[Sample]:
+    return [(blob[i], blob[i + 1]) for i in range(0, len(blob) - 1, 2)]
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS sessions (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id     TEXT NOT NULL DEFAULT '',
+    model         TEXT NOT NULL DEFAULT '',
+    start         TEXT NOT NULL,          -- ISO local time, as set on the oximeter
+    duration_s    INTEGER NOT NULL,
+    samples       BLOB NOT NULL,          -- 1 Hz, 2 bytes/sample: spo2, pulse
+    name          TEXT NOT NULL DEFAULT '',
+    notes         TEXT NOT NULL DEFAULT '',
+    downloaded_at TEXT NOT NULL,
+    UNIQUE (device_id, start)
+);
+"""
+
+
+class Library:
+    def __init__(self, path: Optional[Path] = None) -> None:
+        self.path = Path(path) if path else default_library_path()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(self.path, check_same_thread=False)
+        self.db.executescript(SCHEMA)
+
+    def close(self) -> None:
+        self.db.close()
+
+    def _row(self, r) -> Session:
+        return Session(id=r[0], device_id=r[1], model=r[2],
+                       start=datetime.fromisoformat(r[3]), samples=unpack(r[5]),
+                       name=r[6], notes=r[7],
+                       downloaded_at=datetime.fromisoformat(r[8]))
+
+    _COLS = "id, device_id, model, start, duration_s, samples, name, notes, downloaded_at"
+
+    def list(self) -> list[Session]:
+        rows = self.db.execute(f"SELECT {self._COLS} FROM sessions ORDER BY start DESC")
+        return [self._row(r) for r in rows]
+
+    def get(self, sid: int) -> Session:
+        r = self.db.execute(f"SELECT {self._COLS} FROM sessions WHERE id=?", (sid,)).fetchone()
+        if not r:
+            raise KeyError(f"No session with id {sid}")
+        return self._row(r)
+
+    def find(self, device_id: str, start: datetime) -> Optional[int]:
+        r = self.db.execute(
+            "SELECT id FROM sessions WHERE device_id=? AND start=?",
+            (device_id, start.isoformat())).fetchone()
+        return r[0] if r else None
+
+    def find_by_samples(self, device_id: str, samples: list[Sample]) -> Optional[int]:
+        """Find a session from this device with byte-identical samples. Used when
+        the oximeter reports no start date, so (device_id, start) can't dedupe."""
+        blob = pack(samples)
+        for sid, data in self.db.execute(
+                "SELECT id, samples FROM sessions WHERE device_id=? AND duration_s=?",
+                (device_id, len(samples))):
+            if bytes(data) == blob:
+                return sid
+        return None
+
+    def add(self, device_id: str, model: str, start: datetime,
+            samples: list[Sample]) -> tuple[int, bool]:
+        """Store a session. Returns (id, created); duplicates are not re-added."""
+        existing = self.find(device_id, start)
+        if existing is not None:
+            return existing, False
+        cur = self.db.execute(
+            "INSERT INTO sessions (device_id, model, start, duration_s, samples, downloaded_at)"
+            " VALUES (?,?,?,?,?,?)",
+            (device_id, model, start.isoformat(), len(samples), pack(samples),
+             datetime.now().isoformat(timespec="seconds")))
+        self.db.commit()
+        return cur.lastrowid, True
+
+    def update(self, sid: int, name: Optional[str] = None, notes: Optional[str] = None) -> None:
+        if name is not None:
+            self.db.execute("UPDATE sessions SET name=? WHERE id=?", (name, sid))
+        if notes is not None:
+            self.db.execute("UPDATE sessions SET notes=? WHERE id=?", (notes, sid))
+        self.db.commit()
+
+    def delete(self, sid: int) -> None:
+        self.db.execute("DELETE FROM sessions WHERE id=?", (sid,))
+        self.db.commit()
