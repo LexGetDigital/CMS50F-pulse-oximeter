@@ -139,6 +139,11 @@ Run from `cms50-manager/`, in PowerShell:
   one point then moves hours of readings in or out of "drops", and the index
   swings by an order of magnitude. That measures drift, not breathing events.
   Dips are judged against the level just before them.
+* The rolling dip baseline follows a lowered plateau, so in a cluster the later
+  dips are measured from the plateau, not from the usual level. That's why
+  `find_episodes` groups dips without recovery and measures them from the
+  level before the first dip. Report episodes alongside dips; don't "fix" the
+  dip baseline to stay frozen (that turns a long plateau into one huge dip).
 * **Don't count raw pulse swings** (e.g. >=5 bpm within 8 s). Normal
   heart-rate variability produces many per hour. Pulse only matters as a
   response to a dip; see `attach_pulse`. The 6 bpm threshold was chosen so
