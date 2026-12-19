@@ -65,6 +65,7 @@ cms50-manager/
                         min/max binning, shaded dips, wheel zoom, drag pan
   tests/test_end_to_end.py   simulated CMS50F (FakeOximeter) + parser/library/export tests
 tools/privacy_check.py      commit hook: blocks data files and real-data references
+docs/                       design notes (google-health-sleep.md: planned Fitbit sleep import)
 sleepyhead/             SleepyHead source (GPLv3), locally patched to build. Reference only.
 build_sleepyhead/, SleepyHead-dist/, deps/   SleepyHead build outputs + zlib. Reference only.
 exports/                a local SleepyHead CSV export (git-ignored). Leave it.

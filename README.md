@@ -61,6 +61,8 @@ documentation, including command-line usage.
 * ⏳ A **doctor report**: a block of plain text listing the sessions, with time
   and longest stretch below 90% / 80%, nadir, averages, desaturation index, and
   so on. The measures exist; the text layout doesn't yet.
+* 🔍 Sleep stages from Google Health (Fitbit), to line up with the oximetry:
+  feasibility notes in [`docs/google-health-sleep.md`](docs/google-health-sleep.md).
 * Ideas: erase sessions from the device after download; a single-file .exe.
 
 > The statistics are for sharing with a clinician. They are not a diagnosis.
