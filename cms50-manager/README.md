@@ -42,7 +42,10 @@ environment and installs `pyserial`, which is its only dependency.
 * SpO₂ readings **below 90%** are drawn in orange. Dashed lines mark 90% and 80%.
 * **Previous dip / Next dip** zoom to each dip with 10 minutes of context, and
   **Next episode** zooms to each multi-dip episode.
-  Scroll to zoom, drag to pan, double-click (or **Whole night**) to zoom out.
+  **Drag across the chart to zoom to that stretch of time** (the selection
+  shows its start, end and length). Scroll to zoom around the pointer,
+  right-drag (or Shift+drag) to pan, and click **Whole night** or double-click
+  to zoom back out.
   Hover to see the readings, and the details of a dip under the pointer.
 
 Sessions already in the library are recognised by device ID and start time,

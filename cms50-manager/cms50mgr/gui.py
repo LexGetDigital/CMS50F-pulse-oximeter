@@ -27,6 +27,8 @@ DIP_SEL_FILL = "#fde047"
 DIP_EDGE = "#b45309"
 RISE_FILL = "#fde68a"      # pulse window of a dip followed by a pulse rise
 EPISODE_COLOR = "#7c3aed"  # multi-dip episode bar and its reference level
+SEL_FILL = "#93c5fd"       # drag-to-zoom selection
+SEL_EDGE = "#1d4ed8"
 
 
 class Chart(tk.Canvas):
@@ -34,7 +36,8 @@ class Chart(tk.Canvas):
 
     Desaturation dips (analysis.find_dips) are shaded on the SpO2 panel; dips
     followed by a pulse rise are also shaded on the pulse panel, with a marker
-    at the pulse peak. Mouse wheel zooms around the pointer, dragging pans,
+    at the pulse peak. Left-drag selects a time range to zoom into, the mouse
+    wheel zooms around the pointer, right-drag (or Shift+left-drag) pans,
     double-click shows the whole night, and clicking a shaded dip selects it.
     """
 
@@ -55,9 +58,14 @@ class Chart(tk.Canvas):
         self.bind("<Motion>", self._hover)
         self.bind("<Leave>", lambda e: self.delete("hover"))
         self.bind("<MouseWheel>", self._wheel)
-        self.bind("<ButtonPress-1>", self._press)
+        # left-drag selects a time range to zoom into; right-drag or
+        # Shift+left-drag pans; a plain click selects the dip under the pointer
+        self.bind("<ButtonPress-1>", lambda e: self._press(e, "pan" if e.state & 0x1 else "zoom"))
         self.bind("<B1-Motion>", self._move)
         self.bind("<ButtonRelease-1>", self._release)
+        self.bind("<ButtonPress-3>", lambda e: self._press(e, "pan"))
+        self.bind("<B3-Motion>", self._move)
+        self.bind("<ButtonRelease-3>", self._release)
         self.bind("<Double-Button-1>", lambda e: self.whole_night())
 
     # ----- public -----
@@ -319,33 +327,56 @@ class Chart(tk.Canvas):
         self._changed()
         self._hover(e)
 
-    def _press(self, e):
-        self._drag = (e.x, self.v0, self.v1, False)
+    def _press(self, e, mode: str) -> None:
+        # (start x, view at press, mode, moved yet)
+        self._drag = (e.x, self.v0, self.v1, mode, False)
 
     def _move(self, e):
-        if not self._drag or not self.session:
+        if not self._drag or not self.session or not self.session.samples:
             return
-        x, a, b, _ = self._drag
-        if abs(e.x - x) < 3 and not self._drag[3]:
+        x, a, b, mode, moved = self._drag
+        if abs(e.x - x) < 4 and not moved:
             return
-        self._drag = (x, a, b, True)
-        top, _ = self._panels()
-        shift = (x - e.x) / max(1, top[2] - top[0]) * (b - a)
-        self._set_view(a + shift, b + shift)
-        self.redraw()
-        self._hover(e)
+        self._drag = (x, a, b, mode, True)
+        top, bot = self._panels()
+        if mode == "pan":
+            shift = (x - e.x) / max(1, top[2] - top[0]) * (b - a)
+            self._set_view(a + shift, b + shift)
+            self.redraw()
+            self._hover(e)
+            return
+        # zoom: draw the selected range across both panels
+        self.delete("sel")
+        x0, x1 = sorted((min(max(x, top[0]), top[2]), min(max(e.x, top[0]), top[2])))
+        self.create_rectangle(x0, top[1], x1, bot[3], fill=SEL_FILL, stipple="gray25",
+                              outline=SEL_EDGE, tags="sel")
+        i0, i1 = self._index_at(x0), self._index_at(x1)
+        t0 = (self.session.start + timedelta(seconds=int(i0))).strftime("%H:%M:%S")
+        t1 = (self.session.start + timedelta(seconds=int(i1))).strftime("%H:%M:%S")
+        self.create_text((x0 + x1) / 2, bot[3] - 4, anchor="s", tags="sel", fill=SEL_EDGE,
+                         font=("Segoe UI", 8, "bold"),
+                         text=f"{t0} – {t1} ({analysis.fmt_duration(int(i1 - i0))})")
 
     def _release(self, e):
-        dragged = bool(self._drag and self._drag[3])
-        self._drag = None
-        if dragged:
-            if self.on_change:
+        drag, self._drag = self._drag, None
+        self.delete("sel")
+        if not self.session or not self.session.samples:
+            return
+        if drag and drag[4]:
+            x, _, _, mode, _ = drag
+            if mode == "zoom":
+                top, _ = self._panels()
+                x0, x1 = sorted((min(max(x, top[0]), top[2]), min(max(e.x, top[0]), top[2])))
+                if x1 - x0 >= 4:
+                    self._set_view(self._index_at(x0), self._index_at(x1))
+                    self.selected = self.ep_selected = None
+                    self._changed()
+            elif self.on_change:
                 self.on_change()
             return
-        if self.session and self.session.samples:
-            k = self._dip_at(self._index_at(e.x))
-            if k is not None:
-                self.select_dip(k, zoom=False)
+        k = self._dip_at(self._index_at(e.x))
+        if k is not None:
+            self.select_dip(k, zoom=False)
 
     def _hover(self, e):
         self.delete("hover")
@@ -433,7 +464,7 @@ class App:
         ttk.Button(nav, text="Whole night", command=lambda: self.chart.whole_night()).pack(side="left", padx=(4, 8))
         self.dip_var = tk.StringVar()
         ttk.Label(nav, textvariable=self.dip_var, font=("Segoe UI", 9)).pack(side="left")
-        ttk.Label(nav, text="scroll to zoom · drag to pan · double-click for whole night",
+        ttk.Label(nav, text="drag to zoom to a range · scroll to zoom · right-drag to pan · double-click for whole night",
                   foreground=AXIS, font=("Segoe UI", 8)).pack(side="right")
         self.chart = Chart(lower, on_change=self._on_chart_change, height=300)
         self.chart.pack(fill="both", expand=True)
