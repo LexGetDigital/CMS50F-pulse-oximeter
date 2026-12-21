@@ -18,10 +18,10 @@ def _print_device(info: service.DeviceInfo, lib: Library) -> None:
     if not info.sessions:
         print("  (no sessions stored on the device)")
     for s in info.sessions:
-        have = s.start and lib.find(info.key, s.start)
+        st = service.status(info, s, lib)
         start = s.start.strftime("%Y-%m-%d %H:%M:%S") if s.start else "unknown time"
         print(f"  #{s.index + 1}  {start}  {analysis.fmt_duration(s.duration_s)}"
-              f"{'  [in library]' if have else ''}")
+              f"{'' if st == 'new' else f'  [{st}]'}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -65,8 +65,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.sessions:
                 idx = [n - 1 for n in args.sessions]
             else:
-                idx = [s.index for s in info.sessions
-                       if not (s.start and lib.find(info.key, s.start))]
+                idx = [s.index for s in info.sessions if service.is_new(info, s, lib)]
             if not idx:
                 print("Nothing new to download.")
                 return 0
@@ -75,6 +74,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"\r  session #{i + 1}: {n}/{tot or '?'} s", end="", flush=True)
 
             for r in service.download(info, idx, lib, prog, args.debug):
+                if r.failed:
+                    print(f"\r  session #{r.index + 1}: {r.message}")
+                    continue
                 print(f"\r  session #{r.index + 1}: {r.samples} samples -> library id {r.library_id}"
                       f"{'' if r.created else ' (already had it)'}")
         elif args.cmd == "list":

@@ -112,6 +112,14 @@ Run from `cms50-manager/`, in PowerShell:
 * Sessions **survive power-off and repeated downloads**, and read back
   byte-identical. A new recording seems to replace the old one (the device held
   one session in testing; overwrite behaviour not confirmed directly).
+* **A recording that stops early isn't finalized** (observed after an
+  unexplained stop, probably power loss). The session had the new start time but
+  reported the *previous* session's length, and after the first few seconds
+  every sample read back as raw `FF FF` (blank memory), which decodes as
+  "no reading". So the device clears the data area when a recording starts and
+  updates the length only when it stops cleanly. Don't trust the reported
+  length on its own. `service.download` rejects sessions with fewer than
+  `MIN_VALID_S` valid seconds and remembers them in `failed_downloads`.
 * Not yet exercised on hardware: erase, set clock, multiple stored sessions,
   and the `0x09` (CMS50I) data path.
 * A session date with year 0 means the model has no clock (per OSCAR's

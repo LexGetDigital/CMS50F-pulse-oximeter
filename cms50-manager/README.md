@@ -32,6 +32,13 @@ environment and installs `pyserial`, which is its only dependency.
 3. Click **Download new**, or select rows and click **Download selected**.
 4. Select a session in **Library** to see its chart and stats, then export it.
 
+**Failed recordings.** A downloaded session with less than a minute of
+readings is not imported. You get a warning, and the oximeter list marks it
+**⚠ failed recording** so **Download new** stops offering it. This happens when
+the oximeter stops right after a recording starts (for example, it loses
+power): it still reports a full-length session, but almost all of it is blank.
+Selecting it and clicking **Download selected** checks it again.
+
 ### Reading the chart
 
 * **Yellow bands** on the SpO₂ panel mark desaturation dips (definition below).

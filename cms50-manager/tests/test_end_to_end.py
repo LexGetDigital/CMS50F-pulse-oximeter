@@ -221,6 +221,30 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(len(self.lib.list()), 1)
         self.assertEqual(self.lib.get(first[0].library_id).notes, service.UNKNOWN_START_NOTE)
 
+    def test_failed_recording_is_not_imported(self):
+        # The oximeter stopped seconds after starting: a few readings, then blank
+        # memory (0xFF) for the rest of the length it reports.
+        blank = [(0xFF, 0xFF)] * 2000
+        self.fake.sessions = [(self.t1, self.data[0][:6] + blank)]
+        info = service.read_device("COMX")
+        self.assertTrue(service.is_new(info, info.sessions[0], self.lib))
+        r = service.download(info, [0], self.lib)[0]
+        self.assertTrue(r.failed)
+        self.assertIsNone(r.library_id)
+        self.assertEqual(r.valid_s, 6)
+        self.assertIn("Not imported", r.message)
+        self.assertEqual(self.lib.list(), [])
+        # Remembered: no longer offered as new, and listed as failed.
+        self.assertFalse(service.is_new(info, info.sessions[0], self.lib))
+        self.assertEqual(service.status(info, info.sessions[0], self.lib), "failed recording")
+        # A good recording is unaffected.
+        self.fake.sessions = [(self.t2, self.data[1])]
+        info = service.read_device("COMX")
+        r = service.download(info, [0], self.lib)[0]
+        self.assertFalse(r.failed)
+        self.assertTrue(r.created)
+        self.assertEqual(service.status(info, info.sessions[0], self.lib), "in library")
+
     def test_resync_on_garbage(self):
         r = protocol.PacketReader()
         stream = b"\x55\xff" + encode(0x0A, [0, 3]) + b"\x0f\x81" + encode(0x0A, [0, 4])

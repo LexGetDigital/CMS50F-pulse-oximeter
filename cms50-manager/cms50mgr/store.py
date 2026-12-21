@@ -82,6 +82,17 @@ CREATE TABLE IF NOT EXISTS sessions (
     downloaded_at TEXT NOT NULL,
     UNIQUE (device_id, start)
 );
+-- Device sessions that were downloaded but not imported because they held
+-- (almost) no readings, e.g. the oximeter lost power right after starting.
+-- Remembered so the device list doesn't keep offering them as "new".
+CREATE TABLE IF NOT EXISTS failed_downloads (
+    device_id     TEXT NOT NULL,
+    start         TEXT NOT NULL,
+    reported_s    INTEGER NOT NULL,       -- length the oximeter reported
+    valid_s       INTEGER NOT NULL,       -- seconds with a reading
+    checked_at    TEXT NOT NULL,
+    PRIMARY KEY (device_id, start)
+);
 """
 
 
@@ -150,6 +161,22 @@ class Library:
         if notes is not None:
             self.db.execute("UPDATE sessions SET notes=? WHERE id=?", (notes, sid))
         self.db.commit()
+
+    def mark_failed(self, device_id: str, start: datetime,
+                    reported_s: int, valid_s: int) -> None:
+        self.db.execute(
+            "INSERT OR REPLACE INTO failed_downloads"
+            " (device_id, start, reported_s, valid_s, checked_at) VALUES (?,?,?,?,?)",
+            (device_id, start.isoformat(), reported_s, valid_s,
+             datetime.now().isoformat(timespec="seconds")))
+        self.db.commit()
+
+    def failed(self, device_id: str, start: datetime) -> Optional[int]:
+        """Valid seconds of a device session already rejected as failed, else None."""
+        r = self.db.execute(
+            "SELECT valid_s FROM failed_downloads WHERE device_id=? AND start=?",
+            (device_id, start.isoformat())).fetchone()
+        return r[0] if r else None
 
     def delete(self, sid: int) -> None:
         self.db.execute("DELETE FROM sessions WHERE id=?", (sid,))

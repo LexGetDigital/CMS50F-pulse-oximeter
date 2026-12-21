@@ -626,12 +626,12 @@ class App:
         self.dev_tree.delete(*self.dev_tree.get_children())
         new = 0
         for s in info.sessions:
-            have = s.start and self.lib.find(info.key, s.start)
-            new += not have
+            st = service.status(info, s, self.lib)
+            new += st == "new"
             start = s.start.strftime("%Y-%m-%d %H:%M") if s.start else "unknown"
             self.dev_tree.insert("", "end", iid=str(s.index), values=(
                 start, s.index + 1, analysis.fmt_duration(s.duration_s),
-                "in library" if have else "new"))
+                "\u26a0 failed recording" if st == "failed recording" else st))
         self.status_var.set(f"{len(info.sessions)} session(s) on the oximeter, {new} new.")
         if not info.tested and not getattr(self, "_warned_untested", False):
             self._warned_untested = True
@@ -642,7 +642,7 @@ class App:
     def download_new(self):
         def go():
             idx = [s.index for s in self.info.sessions
-                   if not (s.start and self.lib.find(self.info.key, s.start))]
+                   if service.is_new(self.info, s, self.lib)]
             if not idx:
                 self.status_var.set("Nothing new on the oximeter.")
                 return
@@ -668,9 +668,17 @@ class App:
 
     def _downloaded(self, results):
         created = [r for r in results if r.created]
-        self.refresh_library(select=results[-1].library_id if results else None)
+        failed = [r for r in results if r.failed]
+        ok = [r for r in results if not r.failed]
+        self.refresh_library(select=ok[-1].library_id if ok else None)
         self._show_device(self.info)
-        self.status_var.set(f"Downloaded {len(results)} session(s); {len(created)} new in library.")
+        msg = f"Downloaded {len(results)} session(s); {len(created)} new in library."
+        if failed:
+            msg += f" {len(failed)} failed recording(s) not imported."
+        self.status_var.set(msg)
+        if failed:
+            messagebox.showwarning("CMS50 Manager", "\n\n".join(
+                f"Oximeter session #{r.index + 1}: {r.message}" for r in failed))
 
     def sync_clock(self):
         if not messagebox.askyesno("Set oximeter clock",
