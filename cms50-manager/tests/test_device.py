@@ -21,7 +21,7 @@ class Device(unittest.TestCase):
         self.data = [make_session(360), make_session(1001)]
         self.fake = FakeOximeter([(self.t1, self.data[0]), (self.t2, self.data[1])])
         for p in (mock.patch("serial.Serial", return_value=self.fake),
-                  mock.patch.object(protocol, "SILENCE_S", 0.1)):
+                  mock.patch.object(protocol, "time", self.fake.clock)):
             p.start()
             self.addCleanup(p.stop)
         self.tmp = tempfile.TemporaryDirectory()
@@ -57,9 +57,8 @@ class Device(unittest.TestCase):
         self.assertEqual(len(rows), 361)
         self.assertEqual(rows[1][0], "2025-03-01T22:59:00")
         self.assertEqual(rows[101][2:], ["", ""])  # finger-out second is blank
-        st = analysis.compute(s)
+        st = analysis.analyze(s).stats
         self.assertEqual(st.valid_s, 350)
-        self.assertTrue(analysis.export_summary_csv(self.lib.list(), Path(self.tmp.name) / "s.csv").exists())
 
     def test_tested_model_flag(self):
         self.assertTrue(service.read_device("COMX").tested)

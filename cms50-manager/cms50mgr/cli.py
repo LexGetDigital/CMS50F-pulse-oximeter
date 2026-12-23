@@ -82,7 +82,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "list":
             print(f"Library: {lib.path}")
             for s in lib.list():
-                st = analysis.compute(s)
+                st = analysis.analyze(s).stats
                 print(f"  {s.id:4}  {s.start:%Y-%m-%d %H:%M}  {analysis.fmt_duration(st.duration_s)}"
                       f"  SpO2 avg {st.spo2_mean} min {st.spo2_min}"
                       f"  pulse avg {st.pulse_mean}  {s.name}")

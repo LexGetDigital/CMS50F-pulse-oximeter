@@ -27,7 +27,7 @@ TESTED_MODELS = {"CMS50F"}
 VENDOR_ID = 0x10C4   # Silicon Labs CP210x bridge used by the CMS50F
 PRODUCT_ID = 0xEA60
 BAUD = 115200
-SILENCE_S = 2.0      # a download has no end marker; this much silence ends it
+SILENCE_S = 2.0   # a download has no end marker; this much silence ends it
 
 # Commands
 CMD_HELLO1 = 0xA7

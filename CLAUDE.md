@@ -58,7 +58,7 @@ cms50-manager/
   cms50mgr/
     protocol.py         serial protocol: packet framing, commands, download
     store.py            SQLite library (Session, Library), sample packing
-    analysis.py         stats (compute -> Stats), CSV/JSON/summary export
+    analysis.py         dips and stats (analyze -> Analysis), CSV/JSON/summary export
     service.py          device+library operations shared by CLI and GUI
     cli.py              argparse CLI; no subcommand = GUI
     gui.py              tkinter app; Chart is a hand-drawn Canvas (no matplotlib):
@@ -145,17 +145,26 @@ Run from `cms50-manager/`, in PowerShell:
   its buffer, so the next query receives the previous reply.
 * An incomplete packet at the end of the buffer must still be checked for
   embedded type bytes. Otherwise a stray byte stalls the parser.
-* The desaturation baseline must be the **mean** of the preceding valid,
-  non-desaturated seconds, not the max. At 1% resolution, ordinary 1-2 point
-  jitter makes the max sit above the typical level, so normal readings count
-  as "dips" and the index comes out many times too high.
+* **Dip baseline: the lagged median of recent non-dip seconds.** Not the
+  maximum or a high percentile: at 1% resolution ordinary jitter makes them sit
+  above the typical level, so normal readings count as dips. Not the mean: the
+  start of a gradual fall pulls it down, so an exact 3-point dip measures less
+  than 3. The median can still flip by one point, which moves borderline
+  3-point dips in or out, so small differences in ODI3 mean nothing.
+* **Don't require 10 consecutive seconds at 3 points down.** That rule belongs
+  to airflow, not SpO₂, and it drops short, deep V-shaped dips while keeping
+  shallower long ones. `DIP_LOW_S` is a total, and a dip runs from leaving the
+  baseline to recovery.
+* **Count a dip only if its fall was recorded.** Low readings straight after a
+  gap are often the sensor settling. The raw readings, the lowest value and the
+  times below a threshold still include them.
+* **One detector pass feeds everything** (`analysis.analyze`). ODI4 is the
+  number of listed dips at least 4 points deep, so every count can be traced to
+  a dip on the chart. A second pass with another threshold has its own baseline
+  and contradicts the displayed depths.
 * **Don't use a fixed whole-night baseline for dips** (OSCAR's default: 90th
-  percentile of the first hour, >=3 below for >=8 s). SpO₂ drifts 1-3 points
-  with sleep stage and position, and readings cluster within a few whole
-  percents, so the threshold lands inside the cluster. Moving the baseline by
-  one point then moves hours of readings in or out of "drops", and the index
-  swings by an order of magnitude. That measures drift, not breathing events.
-  Dips are judged against the level just before them.
+  percentile of the first hour). SpO₂ drifts 1-3 points with sleep stage and
+  position, so a fixed threshold lands inside the normal range and counts drift.
 * **Don't count raw pulse swings** (e.g. >=5 bpm within 8 s). Normal
   heart-rate variability produces many per hour. Pulse only matters as a
   response to a dip; see `attach_pulse`. The 6 bpm threshold was chosen so
@@ -209,9 +218,9 @@ overnight data locally, but keep any examples in the repo synthetic.
 Likely contents, per session and in total:
 
 * Date, start/end, recorded time vs valid (artifact-free) time
-* SpO₂: mean, nadir (lowest value), time and % of valid time below 90%, 88%,
-  and 80%, and the **longest continuous stretch** below 90% and below 80%
-  (all in `analysis.compute`).
+* SpO₂: mean, nadir (lowest value), time and % of valid time below 90%, at
+  88% or lower and at 80% or lower, and the **longest continuous stretch** at each
+  (all in `analysis.analyze`).
 * Desaturation index: ODI 3% and 4% per hour, with the definition stated, and
   how many dips were followed by a pulse rise. The definitions are the
   constants at the top of `analysis.py` and in `cms50-manager/README.md`.

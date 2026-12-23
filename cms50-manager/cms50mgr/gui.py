@@ -68,7 +68,7 @@ class Chart(tk.Canvas):
     # ----- public -----
     def show(self, s: Optional[Session]) -> None:
         self.session = s
-        self.dips = analysis.session_dips(s) if s and s.samples else []
+        self.dips = analysis.analyze(s).dips if s and s.samples else []
         self.selected = None
         self.v0, self.v1 = 0, max(1, len(s.samples)) if s else 1
         self._changed()
@@ -635,7 +635,7 @@ class App:
         self.lib_tree.delete(*self.lib_tree.get_children())
         self.sessions = {}
         for s in self.lib.list():
-            st = analysis.compute(s)
+            st = analysis.analyze(s).stats
             iid = str(s.id)
             self.sessions[iid] = s
             label = s.start.strftime("%a %d %b %Y  %H:%M") + (f"  — {s.name}" if s.name else "")
@@ -664,15 +664,15 @@ class App:
         if not s:
             self.stats_var.set("")
             return
-        st = analysis.compute(s)
+        st = analysis.analyze(s).stats
         fd = analysis.fmt_duration
         parts = [f"{s.start:%A %d %B %Y, %H:%M:%S} → {s.end:%H:%M:%S}",
                  f"recorded {fd(st.duration_s)}, valid {fd(st.valid_s)}"]
         if st.spo2_mean is not None:
-            parts.append(f"SpO₂ {st.spo2_min}–{st.spo2_max}% (avg {st.spo2_mean})")
+            parts.append(f"SpO₂ lowest {st.spo2_min}%, avg {st.spo2_mean}")
             parts.append(f"<90%: {fd(st.below_90_s)} (longest {fd(st.longest_below_90_s)})")
-            if st.below_80_s:
-                parts.append(f"<80%: {fd(st.below_80_s)} (longest {fd(st.longest_below_80_s)})")
+            if st.at_most_80_s:
+                parts.append(f"≤80%: {fd(st.at_most_80_s)} (longest {fd(st.longest_at_most_80_s)})")
             parts.append(f"pulse {st.pulse_min}–{st.pulse_max} (avg {st.pulse_mean})")
             odi = lambda v: "–" if v is None else v
             parts.append(f"ODI3 {odi(st.odi3)}/h, ODI4 {odi(st.odi4)}/h")

@@ -1,7 +1,6 @@
 """A simulated CMS50F and synthetic recordings for the tests."""
 
 import random
-import time
 
 from cms50mgr import protocol
 
@@ -17,6 +16,19 @@ def encode(ptype: int, values: list[int]) -> bytes:
     return bytes([ptype, 0x80 | msb] + [0x80 | (v & 0x7F) for v in vals])
 
 
+class Clock:
+    """Stands in for the time module, so timeouts pass without waiting."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
 class FakeOximeter:
     """Minimal stand-in for serial.Serial that answers like a CMS50F."""
 
@@ -26,6 +38,7 @@ class FakeOximeter:
         self.silent = False       # True: switched off, never answers
         self.mangle = {}          # command -> function applied to its reply bytes
         self.rnd = random.Random(1)
+        self.clock = Clock()
         self.out = bytearray()
 
     def reset_input_buffer(self):
@@ -79,7 +92,7 @@ class FakeOximeter:
 
     def read(self, n):
         if not self.out:
-            time.sleep(0.01)
+            self.clock.sleep(0.05)   # a serial read that times out
             return b""
         k = self.rnd.randint(1, min(n, 200))  # deliver in ragged chunks
         chunk, self.out[:] = bytes(self.out[:k]), self.out[k:]

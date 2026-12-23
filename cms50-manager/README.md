@@ -86,19 +86,32 @@ Add `-v` to print the raw serial traffic, and `--port COM3` to skip auto-detecti
 
 ## Notes
 
-* **How the measures are defined** (all in `cms50mgr/analysis.py`). They are
-  approximations for sharing with a clinician, not clinical scores.
-  * **Dip (desaturation):** SpO₂ at least 3 points (ODI₃) or 4 points (ODI₄)
-    below the baseline for 10 or more consecutive seconds. The baseline is the
-    average of the previous 2 minutes of valid readings that weren't part of a
-    dip. **ODI** is dips per hour of valid recording.
-  * **Followed by a pulse rise:** the highest pulse from the dip's start until
-    30 s after it ends is at least 6 bpm above the average pulse in the 30 s
-    before the dip. The threshold was chosen so that random moments without
-    a dip rarely meet the same test.
-  * **Time below 90% / 80%** counts valid seconds only. The **longest
-    stretch** is the longest run of consecutive valid seconds below the
-    threshold. A second with no reading ends a stretch.
+* **How the measures are defined** (all in `cms50mgr/analysis.py`). There is no
+  standard algorithm for finding dips, so these are this app's own rules. They
+  have not been validated against sleep studies. Compare numbers only between
+  recordings analysed by the same version.
+  * **Dip (desaturation):** a fall in SpO₂ to 3 or more points below the
+    baseline, with at least 5 seconds in total that low. The baseline is the
+    median of the previous 2 minutes of readings outside dips, leaving out the
+    newest 10 seconds. A dip runs from where SpO₂ leaves the baseline until it
+    is back within 1 point for 3 seconds. It also ends at a missing reading,
+    after 3 minutes without recovery, or when SpO₂ rises 3 points and falls 3
+    again. That second fall is a new dip, measured from the same baseline. Low readings
+    right after a gap aren't counted, because their fall wasn't recorded.
+  * **ODI3** and **ODI4** are the dips at least 3 and at least 4 points deep, per hour
+    of usable readings. Dips of 3-4 points also occur in ordinary fluctuation,
+    so the depth and the lowest reading say more than the count.
+  * **Pulse rise:** the pulse within 30 s after the dip's lowest reading is at
+    least 6 bpm above its average in the 30 s before the dip. Movement and
+    waking cause this too, so it doesn't confirm a dip.
+  * **Time below 90%, at 88% or lower, and at 80% or lower** counts every second
+    with a reading, including readings while the sensor settles after being put
+    on. The **longest stretch** ends at a missing reading.
+* **What this can't tell you:** the oximeter measures oxygen and pulse, not
+  breathing or sleep. Dips are changes in SpO₂, not apneas or hypopneas, and
+  ODI is not AHI. ODI uses recording time, not sleep time. A low ODI doesn't
+  rule out sleep apnea. The oximeter's averaging time isn't known, so brief
+  dips may look shallower or be missed.
 * Some oximeters report no start date (year 0). Those sessions get the
   download time as their start, a note saying so, and are recognised again by
   their content instead of their start time.
