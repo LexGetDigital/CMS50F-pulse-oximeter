@@ -62,10 +62,11 @@ cms50-manager/
     service.py          device+library operations shared by CLI and GUI
     cli.py              argparse CLI; no subcommand = GUI
     gui.py              tkinter app; Chart is a hand-drawn Canvas (no matplotlib):
-                        min/max binning, shaded dips, wheel zoom, drag pan
+                        min/max binning, shaded dips and gaps, drag to zoom
   tests/fakes.py             FakeOximeter (simulated CMS50F) and make_session
   tests/test_device.py       protocol, library, CLI against the simulated oximeter
   tests/test_analysis.py     statistics on synthetic traces
+  tests/test_gui.py          the window on a synthetic library, off screen
 tools/privacy_check.py      commit hook: blocks data files and real-data references
 docs/                       design notes (google-health-sleep.md: planned Fitbit sleep import)
 sleepyhead/             SleepyHead source (GPLv3), locally patched to build. Reference only.
@@ -203,11 +204,13 @@ it for facts, then write our own.
 * Samples: `list[tuple[int, int]]` of (spo2, pulse) at 1 Hz, packed 2
   bytes/sample in SQLite. Schema changes need a migration for the existing
   `library.db`. Don't just change `SCHEMA`.
+* The chart draws exactly the dips from `analysis.analyze`. Fix a wrong
+  annotation in the detector, never in the drawing code.
 * GUI work runs device I/O in a worker thread (`App._run`) and returns results
   through the `events` queue. Never touch Tk from the worker.
 * Every behaviour change needs a test: `tests/test_device.py` (and
   `FakeOximeter`) for protocol or library changes, `tests/test_analysis.py` for
-  statistics. Real-device checks are manual (`-v device`), and the user
+  statistics, `tests/test_gui.py` for the window. Real-device checks are manual (`-v device`), and the user
   has to switch the oximeter on first.
 
 ## Roadmap: doctor report (next major feature)

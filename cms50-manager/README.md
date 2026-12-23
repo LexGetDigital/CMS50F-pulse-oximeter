@@ -42,16 +42,17 @@ Selecting it and clicking **Download selected** checks it again.
 
 ### Reading the chart
 
-* **Yellow bands** on the SpO₂ panel mark desaturation dips (definition below).
-  If a dip was followed by a pulse rise, the pulse panel is shaded too, with a
-  ▲ at the pulse peak.
-* SpO₂ readings **below 90%** are drawn in orange. Dashed lines mark 90% and 80%.
-* **Previous dip / Next dip** zoom to each dip with 10 minutes of context.
-  **Drag across the chart to zoom to that stretch of time** (the selection
-  shows its start, end and length). Scroll to zoom around the pointer,
-  right-drag (or Shift+drag) to pan, and click **Whole night** or double-click
-  to zoom back out.
-  Hover to see the readings, and the details of a dip under the pointer.
+* **Yellow bands** on the SpO₂ panel mark dips (definition below), pale for 3
+  points and stronger for 4 or more. Zoomed in, each shows its baseline as a
+  dashed line and its lowest reading.
+* A **▼** on the pulse panel marks a pulse rise after a dip.
+* SpO₂ readings **below 90%** are orange. Dashed lines mark 90% and 80%.
+* **Grey bands** are times without a reading.
+* **Previous dip / Next dip** zoom to each dip with 10 minutes of context. Click
+  a dip for its details, and hover to read the values.
+* **Drag across the chart to zoom to that stretch of time.** Scroll to zoom
+  around the pointer, right-drag (or Shift+drag) to pan, and click **Whole
+  night** or double-click to zoom back out.
 
 Sessions already in the library are recognised by device ID and start time,
 so downloading the same session again does nothing.
@@ -95,7 +96,7 @@ Add `-v` to print the raw serial traffic, and `--port COM3` to skip auto-detecti
     median of the previous 2 minutes of readings outside dips, leaving out the
     newest 10 seconds. A dip runs from where SpO₂ leaves the baseline until it
     is back within 1 point for 3 seconds. It also ends at a missing reading,
-    after 3 minutes without recovery, or when SpO₂ rises 3 points and falls 3
+    after 3 minutes without recovery (then at the last reading that low), or when SpO₂ rises 3 points and falls 3
     again. That second fall is a new dip, measured from the same baseline. Low readings
     right after a gap aren't counted, because their fall wasn't recorded.
   * **ODI3** and **ODI4** are the dips at least 3 and at least 4 points deep, per hour

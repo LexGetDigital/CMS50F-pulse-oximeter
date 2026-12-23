@@ -75,6 +75,10 @@ class Dips(unittest.TestCase):
             self.assertFalse(d.recovered)
             self.assertLessEqual(d.length_s, analysis.DIP_MAX_S)
 
+    def test_dip_that_settles_below_the_baseline_ends_at_its_last_low_reading(self):
+        d, = analysis.find_dips(STEADY + [91] * 20 + [94] * 400)
+        self.assertEqual((d.start, d.end, d.recovered), (300, 320, False))
+
     def test_repeated_dips_are_measured_from_the_level_before_the_first(self):
         dips = analysis.find_dips(STEADY + [90] * 20 + [94] * 20 + [88] * 20 + STEADY)
         self.assertEqual([(d.baseline, d.nadir) for d in dips], [(96, 90), (96, 88)])

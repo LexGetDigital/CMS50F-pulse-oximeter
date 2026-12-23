@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import os
 import queue
+import sqlite3
 import threading
 import tkinter as tk
 import traceback
 from datetime import timedelta
 from pathlib import Path
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, font as tkfont, messagebox, simpledialog, ttk
 from typing import Callable, Optional
 
 from . import analysis, service
@@ -22,35 +23,37 @@ BAND = {SPO2_COLOR: "#bfdbfe", PULSE_COLOR: "#fecaca"}
 GRID = "#e5e7eb"
 AXIS = "#6b7280"
 LOW_COLOR = "#ea580c"      # SpO2 below 90%
-DIP_FILL = "#fef08a"       # shaded desaturation dip
-DIP_SEL_FILL = "#fde047"
+DIP3_FILL = "#fefce0"      # dip of 3 points
+DIP4_FILL = "#fde68a"      # dip of 4 points or more
 DIP_EDGE = "#b45309"
-RISE_FILL = "#fde68a"      # pulse window of a dip followed by a pulse rise
+GAP_FILL = "#e5e7eb"       # no reading
 SEL_FILL = "#93c5fd"       # drag-to-zoom selection
 SEL_EDGE = "#1d4ed8"
+SMALL = ("Segoe UI", 8)
 
 
 class Chart(tk.Canvas):
     """SpO2 and pulse over time, min/max-binned to the pixel width.
 
-    Desaturation dips (analysis.find_dips) are shaded on the SpO2 panel; dips
-    followed by a pulse rise are also shaded on the pulse panel, with a marker
-    at the pulse peak. Left-drag selects a time range to zoom into, the mouse
-    wheel zooms around the pointer, right-drag (or Shift+left-drag) pans,
-    double-click shows the whole night, and clicking a shaded dip selects it.
+    Draws exactly the dips it is given (analysis.find_dips), from leaving the
+    baseline to recovery. Left-drag selects a time range to zoom into, the
+    mouse wheel zooms around the pointer, right-drag (or Shift+left-drag)
+    pans, double-click shows the whole night, and a click selects a dip.
     """
 
-    PAD_L, PAD_R, PAD_T, PAD_B, GAP = 48, 16, 14, 26, 18
+    PAD_L, PAD_R, PAD_T, PAD_B, GAP = 48, 16, 20, 26, 20
     MIN_VIEW_S = 60
 
     def __init__(self, master, on_change: Optional[Callable[[], None]] = None, **kw):
         super().__init__(master, background="white", highlightthickness=0, **kw)
         self.session: Optional[Session] = None
         self.dips: list[analysis.Dip] = []
+        self.o2: list[int] = []       # per second, 0 = no reading
+        self.pulse: list[int] = []
         self.selected: Optional[int] = None
         self.v0, self.v1 = 0, 1
         self.on_change = on_change
-        self._drag: Optional[tuple[int, int, int, bool]] = None
+        self._drag: Optional[tuple[int, int, int, str, bool]] = None
         self.bind("<Configure>", lambda e: self.redraw())
         self.bind("<Motion>", self._hover)
         self.bind("<Leave>", lambda e: self.delete("hover"))
@@ -66,16 +69,17 @@ class Chart(tk.Canvas):
         self.bind("<Double-Button-1>", lambda e: self.whole_night())
 
     # ----- public -----
-    def show(self, s: Optional[Session]) -> None:
+    def show(self, s: Optional[Session], dips: list[analysis.Dip]) -> None:
         self.session = s
-        self.dips = analysis.analyze(s).dips if s and s.samples else []
+        self.dips = dips
+        self.o2, self.pulse = analysis.valid_series(s) if s else ([], [])
         self.selected = None
-        self.v0, self.v1 = 0, max(1, len(s.samples)) if s else 1
+        self.v0, self.v1 = 0, max(1, len(self.o2))
         self._changed()
 
     def whole_night(self) -> None:
         if self.session:
-            self.v0, self.v1 = 0, max(1, len(self.session.samples))
+            self.v0, self.v1 = 0, max(1, len(self.o2))
             self._changed()
 
     def select_dip(self, k: Optional[int], zoom: bool = True) -> None:
@@ -85,21 +89,22 @@ class Chart(tk.Canvas):
         if zoom:
             d = self.dips[k]
             span = max(600, d.length_s + 240)       # at least 10 minutes of context
-            mid = (d.start + d.end + analysis.PULSE_POST_S) // 2
+            mid = (d.start + d.end) // 2
             self._set_view(mid - span // 2, mid + span // 2)
         self._changed()
 
     def step_dip(self, direction: int) -> None:
+        """Select the next (1) or previous (-1) dip, starting from the edge of
+        the current view if none is selected, and wrapping at the ends."""
         if not self.dips:
             return
-        if self.selected is None:
-            # first dip after (or last before) the centre of the current view
-            mid = (self.v0 + self.v1) / 2
-            order = [k for k, d in enumerate(self.dips) if (d.start > mid if direction > 0 else d.start < mid)]
-            k = (order[0] if direction > 0 else order[-1]) if order else (0 if direction > 0 else len(self.dips) - 1)
+        if self.selected is not None:
+            k = self.selected + direction
+        elif direction > 0:
+            k = next((k for k, d in enumerate(self.dips) if d.end > self.v0), 0)
         else:
-            k = (self.selected + direction) % len(self.dips)
-        self.select_dip(k)
+            k = sum(1 for d in self.dips if d.start < self.v1) - 1
+        self.select_dip(k % len(self.dips))
 
     # ----- geometry -----
     def _panels(self):
@@ -122,7 +127,7 @@ class Chart(tk.Canvas):
         return box[3] - (v - lo) / (hi - lo) * (box[3] - box[1])
 
     def _set_view(self, a: float, b: float) -> None:
-        n = len(self.session.samples)
+        n = len(self.o2)
         span = min(n, max(self.MIN_VIEW_S, b - a))
         a = min(max(0, a), n - span)
         self.v0, self.v1 = int(a), int(a + span)
@@ -136,110 +141,127 @@ class Chart(tk.Canvas):
     def redraw(self) -> None:
         self.delete("all")
         s = self.session
-        if not s or not s.samples:
+        if not self.o2:
             self.create_text(self.winfo_width() / 2, self.winfo_height() / 2,
                              text="Select a session in the library to view it",
                              fill=AXIS, font=("Segoe UI", 11))
             return
         top, bot = self._panels()
-        o2 = [o for o, p in s.samples if o and p]
-        pr = [p for o, p in s.samples if o and p]
-        o_lo = min(85, (min(o2) if o2 else 85) - 2)
-        p_lo = max(0, (min(pr) if pr else 50) - 10)
-        p_hi = (max(pr) if pr else 100) + 10
-        self._ranges = [(top, o_lo, 100, 0), (bot, p_lo, p_hi, 1)]
-        self._shade_dips(top, bot)
-        self._panel(top, o_lo, 100, 0, SPO2_COLOR, "SpO₂ %")
-        self._panel(bot, p_lo, p_hi, 1, PULSE_COLOR, "Pulse bpm")
+        o2, pr = [v for v in self.o2 if v], [v for v in self.pulse if v]
+        # The same SpO2 scale every night, unless a night goes lower.
+        o_lo = min(78, min(o2, default=80) - 2)
+        p_lo, p_hi = max(0, min(pr, default=50) - 10), max(pr, default=100) + 10
+        self._shade(top, bot)
+        self._panel(top, o_lo, 100, self.o2, SPO2_COLOR, "SpO₂ %")
+        self._panel(bot, p_lo, p_hi, self.pulse, PULSE_COLOR, "Pulse bpm")
+        self._dip_details(top, o_lo, 100)
         self._pulse_markers(bot, p_lo, p_hi)
         self._time_axis(bot)
+        self._legend(top)
 
     def _span_x(self, a: int, b: int, box) -> Optional[tuple[float, float]]:
         if b <= self.v0 or a >= self.v1:
             return None
         xa, xb = max(box[0], self._x(a)), min(box[2], self._x(b))
-        if xb - xa < 3:                      # keep short dips visible when zoomed out
+        if xb - xa < 3:                      # keep short spans visible when zoomed out
             c = (xa + xb) / 2
             xa, xb = max(box[0], c - 1.5), min(box[2], c + 1.5)
         return xa, xb
 
-    def _shade_dips(self, top, bot) -> None:
+    def _shade(self, top, bot) -> None:
+        for a, b in analysis.gaps(self.o2):
+            xs = self._span_x(a, b, top)
+            if xs:
+                self.create_rectangle(xs[0], top[1], xs[1], bot[3], width=0, fill=GAP_FILL)
         for k, d in enumerate(self.dips):
-            sel = k == self.selected
             xs = self._span_x(d.start, d.end, top)
             if xs:
-                self.create_rectangle(xs[0], top[1], xs[1], top[3], width=1 if sel else 0,
-                                      fill=DIP_SEL_FILL if sel else DIP_FILL,
-                                      outline=DIP_EDGE, tags=("dip", f"dip{k}"))
-            if d.with_pulse_rise:
-                xs = self._span_x(d.start, d.end + analysis.PULSE_POST_S, bot)
-                if xs:
-                    self.create_rectangle(xs[0], bot[1], xs[1], bot[3], width=0,
-                                          fill=RISE_FILL, tags=("dip", f"dip{k}"))
+                self.create_rectangle(xs[0], top[1], xs[1], top[3], outline=DIP_EDGE,
+                                      width=1 if k == self.selected else 0,
+                                      fill=DIP4_FILL if d.depth >= 4 else DIP3_FILL)
+
+    def _dip_details(self, box, lo, hi) -> None:
+        """Baseline and lowest reading of each dip that is wide enough."""
+        for d in self.dips:
+            xs = self._span_x(d.start, d.end, box)
+            if not xs or xs[1] - xs[0] < 24:
+                continue
+            y = self._y(box, lo, hi, d.baseline)
+            self.create_line(xs[0], y, xs[1], y, fill=DIP_EDGE, dash=(4, 3))
+            if self.v0 <= d.nadir_at < self.v1:
+                self.create_text(self._x(d.nadir_at + 0.5), self._y(box, lo, hi, d.nadir) + 3,
+                                 anchor="n", text=f"{d.nadir}%", fill=DIP_EDGE, font=SMALL)
 
     def _pulse_markers(self, box, lo, hi) -> None:
         for d in self.dips:
-            if d.with_pulse_rise and d.pulse_peak_at is not None and self.v0 <= d.pulse_peak_at < self.v1:
+            if d.with_pulse_rise and self.v0 <= d.pulse_peak_at < self.v1:
                 x, y = self._x(d.pulse_peak_at + 0.5), self._y(box, lo, hi, d.pulse_peak)
-                self.create_polygon(x, y - 9, x - 5, y - 17, x + 5, y - 17, fill=DIP_EDGE, outline="")
+                self.create_polygon(x, y - 2, x - 4, y - 9, x + 4, y - 9, fill=DIP_EDGE, outline="")
 
-    def _panel(self, box, lo, hi, idx, color, label):
+    def _legend(self, box) -> None:
+        x = box[2]
+        for color, label in ((GAP_FILL, "no reading"), (LOW_COLOR, "below 90%"),
+                             (DIP4_FILL, "dip of 4+ points"), (DIP3_FILL, "dip of 3 points")):
+            t = self.create_text(x, 10, anchor="e", text=label, fill=AXIS, font=SMALL)
+            x = self.bbox(t)[0] - 4
+            self.create_rectangle(x - 10, 5, x, 15, fill=color, outline=GRID)
+            x -= 22
+        self.create_text(x, 10, anchor="e", text="▼ pulse rise after a dip", fill=DIP_EDGE, font=SMALL)
+
+    def _panel(self, box, lo, hi, values, color, label):
         x0, y0, x1, y1 = box
+        spo2 = values is self.o2
         step = 5 if hi - lo <= 40 else 10 if hi - lo <= 100 else 20
-        v = (int(lo) // step + 1) * step
-        while v <= hi:
+        for v in range((int(lo) // step + 1) * step, int(hi) + 1, step):
             y = self._y(box, lo, hi, v)
             self.create_line(x0, y, x1, y, fill=GRID)
-            self.create_text(x0 - 6, y, text=str(v), anchor="e", fill=AXIS, font=("Segoe UI", 8))
-            v += step
-        if idx == 0:
+            self.create_text(x0 - 6, y, text=str(v), anchor="e", fill=AXIS, font=SMALL)
+        if spo2:
             for th, col in ((90, "#f59e0b"), (80, "#b91c1c")):
-                if lo < th:
-                    y = self._y(box, lo, hi, th)
-                    self.create_line(x0, y, x1, y, fill=col, dash=(4, 3))
+                y = self._y(box, lo, hi, th)
+                self.create_line(x0, y, x1, y, fill=col, dash=(4, 3))
         self.create_rectangle(x0, y0, x1, y1, outline=GRID)
-        self.create_text(x0 + 6, y0 + 4, text=label, anchor="nw", fill=color,
-                         font=("Segoe UI", 9, "bold"))
+        self.create_text(x0, 10 if spo2 else y0 + 4, text=label, anchor="w" if spo2 else "nw",
+                         fill=color, font=("Segoe UI", 9, "bold"))
 
-        samples = self.session.samples
         view = self.v1 - self.v0
         width = max(1, int(x1 - x0))
-        prev = None
+        prev = None                  # (x, y, value) of the previous point
         if view <= width:            # zoomed in: one point per second
             for i in range(self.v0, self.v1):
-                o, p = samples[i]
-                if not (o and p):
+                v = values[i]
+                if not v:
                     prev = None
                     continue
-                v = samples[i][idx]
                 x, y = self._x(i + 0.5), self._y(box, lo, hi, v)
-                c = LOW_COLOR if idx == 0 and v < 90 else color
                 if prev:
-                    self.create_line(prev[0], prev[1], x, y, fill=c, width=1.5)
+                    low = spo2 and min(v, prev[2]) < 90
+                    self.create_line(prev[0], prev[1], x, y, width=1.5, fill=LOW_COLOR if low else color)
                 if view <= width / 4:
-                    self.create_oval(x - 1.5, y - 1.5, x + 1.5, y + 1.5, fill=c, outline="")
-                prev = (x, y)
+                    self.create_oval(x - 1.5, y - 1.5, x + 1.5, y + 1.5, outline="",
+                                     fill=LOW_COLOR if spo2 and v < 90 else color)
+                prev = (x, y, v)
             return
+        lows = []
         for px in range(width):
             a = self.v0 + px * view // width
             b = max(a + 1, self.v0 + (px + 1) * view // width)
-            vals = [smp[idx] for smp in samples[a:b] if smp[0] and smp[1]]
+            vals = [v for v in values[a:b] if v]
             if not vals:
                 prev = None
                 continue
             x = x0 + px
-            lo_v, hi_v = min(vals), max(vals)
-            ylo, yhi = self._y(box, lo, hi, lo_v), self._y(box, lo, hi, hi_v)
-            mean = sum(vals) / len(vals)
-            ymid = self._y(box, lo, hi, mean)
-            low = idx == 0 and lo_v < 90
-            if yhi != ylo or low:
-                self.create_line(x, ylo + (1 if low else 0), x, yhi,
-                                 fill=LOW_COLOR if low else BAND[color], width=1)
+            ylo, yhi = self._y(box, lo, hi, min(vals)), self._y(box, lo, hi, max(vals))
+            if yhi != ylo:
+                self.create_line(x, ylo, x, yhi, fill=BAND[color])
+            y = self._y(box, lo, hi, sum(vals) / len(vals))
             if prev:
-                self.create_line(prev[0], prev[1], x, ymid, width=1.5,
-                                 fill=LOW_COLOR if idx == 0 and mean < 90 else color)
-            prev = (x, ymid)
+                self.create_line(prev[0], prev[1], x, y, width=1.5, fill=color)
+            prev = (x, y)
+            if spo2 and min(vals) < 90:
+                lows.append((x, ylo + 1, max(yhi, self._y(box, lo, hi, 90))))
+        for x, ylo, yhi in lows:     # on top, so a short deep dip isn't hidden
+            self.create_line(x, ylo, x, yhi, fill=LOW_COLOR, width=2)
 
     def _time_axis(self, box):
         x0, _, x1, y1 = box
@@ -255,7 +277,7 @@ class Chart(tk.Canvas):
         while t <= self.v1:
             x = self._x(t)
             self.create_line(x, y1, x, y1 + 4, fill=AXIS)
-            self.create_text(x, y1 + 6, anchor="n", fill=AXIS, font=("Segoe UI", 8),
+            self.create_text(x, y1 + 6, anchor="n", fill=AXIS, font=SMALL,
                              text=(s.start + timedelta(seconds=t)).strftime(fmt))
             t += step
 
@@ -269,7 +291,7 @@ class Chart(tk.Canvas):
         return None
 
     def _wheel(self, e):
-        if not self.session or not self.session.samples:
+        if not self.o2:
             return
         top, _ = self._panels()
         if not (top[0] <= e.x <= top[2]):
@@ -286,8 +308,14 @@ class Chart(tk.Canvas):
         # (start x, view at press, mode, moved yet)
         self._drag = (e.x, self.v0, self.v1, mode, False)
 
+    def _drag_range(self, x: float) -> tuple[float, float]:
+        """Left and right edge of the selection, kept inside the chart."""
+        top, _ = self._panels()
+        a, b = sorted(min(max(v, top[0]), top[2]) for v in (self._drag[0], x))
+        return a, b
+
     def _move(self, e):
-        if not self._drag or not self.session or not self.session.samples:
+        if not self._drag or not self.o2:
             return
         x, a, b, mode, moved = self._drag
         if abs(e.x - x) < 4 and not moved:
@@ -302,7 +330,7 @@ class Chart(tk.Canvas):
             return
         # zoom: draw the selected range across both panels
         self.delete("sel")
-        x0, x1 = sorted((min(max(x, top[0]), top[2]), min(max(e.x, top[0]), top[2])))
+        x0, x1 = self._drag_range(e.x)
         self.create_rectangle(x0, top[1], x1, bot[3], fill=SEL_FILL, stipple="gray25",
                               outline=SEL_EDGE, tags="sel")
         i0, i1 = self._index_at(x0), self._index_at(x1)
@@ -313,64 +341,71 @@ class Chart(tk.Canvas):
                          text=f"{t0} – {t1} ({analysis.fmt_duration(int(i1 - i0))})")
 
     def _release(self, e):
-        drag, self._drag = self._drag, None
         self.delete("sel")
-        if not self.session or not self.session.samples:
+        if not self._drag or not self.o2:    # no drag: second release of a double-click
             return
-        if drag and drag[4]:
-            x, _, _, mode, _ = drag
-            if mode == "zoom":
-                top, _ = self._panels()
-                x0, x1 = sorted((min(max(x, top[0]), top[2]), min(max(e.x, top[0]), top[2])))
-                if x1 - x0 >= 4:
-                    self._set_view(self._index_at(x0), self._index_at(x1))
-                    self.selected = None
-                    self._changed()
-            elif self.on_change:
-                self.on_change()
-            return
-        k = self._dip_at(self._index_at(e.x))
-        if k is not None:
-            self.select_dip(k, zoom=False)
+        _, _, _, mode, moved = self._drag
+        if moved and mode == "zoom":
+            x0, x1 = self._drag_range(e.x)
+            if x1 - x0 >= 4:
+                self._set_view(self._index_at(x0), self._index_at(x1))
+                self.selected = None
+        elif not moved:
+            self.selected = self._dip_at(self._index_at(e.x))
+        self._drag = None
+        self._changed()
 
     def _hover(self, e):
         self.delete("hover")
-        s = self.session
-        if not s or not s.samples or not hasattr(self, "_ranges"):
-            return
         top, bot = self._panels()
-        if not (top[0] <= e.x <= top[2]):
+        if not self.o2 or not (top[0] <= e.x <= top[2]):
             return
-        fi = self._index_at(e.x)
-        i = min(len(s.samples) - 1, max(0, int(fi)))
-        o, p = s.samples[i]
+        i = min(len(self.o2) - 1, max(0, int(self._index_at(e.x))))
         self.create_line(e.x, top[1], e.x, bot[3], fill=AXIS, dash=(2, 2), tags="hover")
-        t = (s.start + timedelta(seconds=i)).strftime("%H:%M:%S")
-        lines = [f"{t}   SpO₂ {o}%   pulse {p}" if o and p else f"{t}   no reading"]
-        k = self._dip_at(fi)
-        if k is not None:
-            lines.append(dip_text(self.dips[k], k, len(self.dips), s))
-        anchor = "ne" if e.x > top[2] - 320 else "nw"
-        tid = self.create_text(e.x + (-6 if anchor == "ne" else 6), top[1] + 18, text="\n".join(lines),
-                               anchor=anchor, font=("Segoe UI", 9), tags="hover")
+        t = (self.session.start + timedelta(seconds=i)).strftime("%H:%M:%S")
+        o, p = self.o2[i], self.pulse[i]
+        right = e.x > top[2] - 200
+        tid = self.create_text(e.x + (-6 if right else 6), (top[3] + bot[1]) / 2, tags="hover",
+                               anchor="e" if right else "w", font=("Segoe UI", 9),
+                               text=f"{t}   SpO₂ {o}%   pulse {p}" if o else f"{t}   no reading")
         bb = self.bbox(tid)
-        if bb:
-            bg = self.create_rectangle(bb[0] - 3, bb[1] - 2, bb[2] + 3, bb[3] + 2,
-                                       fill="white", outline=GRID, tags="hover")
-            self.tag_lower(bg, tid)
+        bg = self.create_rectangle(bb[0] - 3, bb[1], bb[2] + 3, bb[3], fill="white",
+                                   outline=GRID, tags="hover")
+        self.tag_lower(bg, tid)
 
 
-def dip_text(d: "analysis.Dip", k: int, n: int, s: Session) -> str:
+def dip_text(d: analysis.Dip, k: int, n: int, s: Session) -> str:
     t = (s.start + timedelta(seconds=d.start)).strftime("%H:%M:%S")
-    txt = (f"Dip {k + 1} of {n} at {t}: {d.length_s} s, "
-           f"{d.baseline:.0f}% → {d.nadir}% (−{d.depth:.0f})")
+    txt = f"Dip {k + 1} of {n} at {t}: {d.baseline}% → {d.nadir}% (−{d.depth}), {d.length_s} s"
+    if not d.recovered:
+        txt += " without full recovery"
     if d.pulse_rise is None:
-        txt += ", pulse response unknown"
-    else:
-        txt += f", pulse {d.pulse_before:.0f} → {d.pulse_peak} ({d.pulse_rise:+.0f})"
-        if d.with_pulse_rise:
-            txt += " ▲"
-    return txt
+        return txt + ", pulse response unknown"
+    if d.with_pulse_rise:
+        return txt + f", ▼ pulse {d.pulse_before:.0f} → {d.pulse_peak}"
+    return txt + ", no pulse rise"
+
+
+def stats_text(s: Session, st: analysis.Stats) -> str:
+    fd = analysis.fmt_duration
+    clock = lambda i: (s.start + timedelta(seconds=i)).strftime("%H:%M:%S")
+    parts = [f"{s.start:%A %d %B %Y, %H:%M:%S} → {s.end:%H:%M:%S}",
+             f"readings for {fd(st.valid_s)} of {fd(st.duration_s)}"
+             f" ({analysis.percent(st.valid_s, st.duration_s)}%)"]
+    if st.end_gap_s >= analysis.END_GAP_S:
+        parts.append(f"⚠ no readings after {clock(st.duration_s - st.end_gap_s)}")
+    if st.valid_s:
+        parts.append(f"SpO₂ average {st.spo2_mean}%, lowest {st.spo2_min}% at {clock(st.spo2_min_at)}")
+        parts.append(f"below 90%: {fd(st.below_90_s)} ({analysis.percent(st.below_90_s, st.valid_s)}%),"
+                     f" longest {fd(st.longest_below_90_s)}")
+        if st.at_most_80_s:
+            parts.append(f"80% or lower: {fd(st.at_most_80_s)}, longest {fd(st.longest_at_most_80_s)}")
+        rate = lambda v: "" if v is None else f" ({v}/h)"
+        parts.append(f"dips of 3+ points: {st.dips3}{rate(st.odi3)}, of 4+ points: {st.dips4}{rate(st.odi4)}")
+        parts.append(f"pulse {st.pulse_min}–{st.pulse_max}, average {st.pulse_mean}")
+    if s.notes:
+        parts.append("notes: " + s.notes.replace("\n", " "))
+    return "   •   ".join(parts)
 
 
 class App:
@@ -381,6 +416,9 @@ class App:
         self.busy = False
         self.events: "queue.Queue[Callable[[], None]]" = queue.Queue()
         self.sessions: dict[str, Session] = {}
+        self.analyses: dict[int, analysis.Analysis] = {}   # by session id; samples never change
+        self._warned_untested = False
+        root.report_callback_exception = self._callback_error
 
         root.title("CMS50 Manager")
         root.geometry("1180x760")
@@ -388,7 +426,7 @@ class App:
         style = ttk.Style()
         if "vista" in style.theme_names():
             style.theme_use("vista")
-        style.configure("Treeview", rowheight=22)
+        style.configure("Treeview", rowheight=tkfont.nametofont("TkDefaultFont").metrics("linespace") + 6)
 
         self._build_toolbar()
         panes = ttk.PanedWindow(root, orient="vertical")
@@ -400,7 +438,9 @@ class App:
         lower = ttk.Frame(panes)
         panes.add(lower, weight=2)
         self.stats_var = tk.StringVar()
-        ttk.Label(lower, textvariable=self.stats_var, font=("Segoe UI", 9)).pack(anchor="w", pady=(4, 2))
+        stats = ttk.Label(lower, textvariable=self.stats_var, font=("Segoe UI", 9))
+        stats.pack(fill="x", pady=(4, 2))
+        stats.bind("<Configure>", lambda e: stats.configure(wraplength=e.width))
         nav = ttk.Frame(lower)
         nav.pack(fill="x", pady=(0, 2))
         ttk.Button(nav, text="◀ Previous dip", command=lambda: self.chart.step_dip(-1)).pack(side="left")
@@ -408,14 +448,14 @@ class App:
         ttk.Button(nav, text="Whole night", command=lambda: self.chart.whole_night()).pack(side="left", padx=(4, 8))
         self.dip_var = tk.StringVar()
         ttk.Label(nav, textvariable=self.dip_var, font=("Segoe UI", 9)).pack(side="left")
-        ttk.Label(nav, text="drag to zoom to a range · scroll to zoom · right-drag to pan · double-click for whole night",
-                  foreground=AXIS, font=("Segoe UI", 8)).pack(side="right")
+        ttk.Label(nav, text="drag to zoom, right-drag to pan",
+                  foreground=AXIS, font=SMALL).pack(side="right")
         self.chart = Chart(lower, on_change=self._on_chart_change, height=300)
         self.chart.pack(fill="both", expand=True)
 
         self.refresh_ports()
         self.refresh_library()
-        root.after(100, self._pump)
+        self._pump()
         root.protocol("WM_DELETE_WINDOW", self._close)
 
     # ---------- layout ----------
@@ -440,7 +480,7 @@ class App:
 
     def _tree(self, parent, cols, widths, anchors=None):
         frame = ttk.Frame(parent)
-        tv = ttk.Treeview(frame, columns=cols, show="headings", selectmode="extended")
+        tv = ttk.Treeview(frame, columns=cols, show="headings", selectmode="extended", height=5)
         for c, w in zip(cols, widths):
             tv.heading(c, text=c)
             tv.column(c, width=w, anchor=(anchors or {}).get(c, "center"), stretch=c == cols[0])
@@ -466,9 +506,8 @@ class App:
     def _build_library_panel(self, parent):
         box = ttk.LabelFrame(parent, text="Library", padding=6)
         parent.add(box, weight=5)
-        self.lib_label = ttk.Label(box, text=str(self.lib.path), foreground=AXIS)
-        self.lib_label.pack(anchor="w", pady=(0, 4))
-        cols = ("Session", "Length", "Avg SpO₂", "Min SpO₂", "<90%", "Avg pulse", "ODI₃")
+        ttk.Label(box, text=str(self.lib.path), foreground=AXIS).pack(anchor="w", pady=(0, 4))
+        cols = ("Session", "Length", "Avg SpO₂", "Min SpO₂", "<90%", "Avg pulse", "ODI3")
         frame, self.lib_tree = self._tree(box, cols, (230, 70, 70, 70, 60, 70, 55), {"Session": "w"})
         frame.pack(fill="both", expand=True)
         self.lib_tree.bind("<<TreeviewSelect>>", lambda e: self._on_select())
@@ -485,13 +524,18 @@ class App:
                    command=lambda: os.startfile(self.lib.path.parent)).pack(side="right")
 
     # ---------- background work ----------
+    def _callback_error(self, exc, value, tb):
+        """Errors in button handlers: without this they'd vanish, as there's no console."""
+        traceback.print_exception(exc, value, tb)
+        messagebox.showerror("CMS50 Manager", f"{exc.__name__}: {value}")
+
     def _pump(self):
         try:
             while True:
                 self.events.get_nowait()()
         except queue.Empty:
             pass
-        self.root.after(80, self._pump)
+        self._pump_id = self.root.after(80, self._pump)
 
     def _run(self, label: str, work: Callable, done: Callable) -> None:
         if self.busy:
@@ -577,7 +621,7 @@ class App:
                 start, s.index + 1, analysis.fmt_duration(s.duration_s),
                 "\u26a0 failed recording" if st == "failed recording" else st))
         self.status_var.set(f"{len(info.sessions)} session(s) on the oximeter, {new} new.")
-        if not info.tested and not getattr(self, "_warned_untested", False):
+        if not info.tested and not self._warned_untested:
             self._warned_untested = True
             messagebox.showwarning("CMS50 Manager", info.untested_warning)
         if then:
@@ -631,11 +675,19 @@ class App:
                   lambda t: self.status_var.set(f"Sent {t:%Y-%m-%d %H:%M:%S}. Check the oximeter's clock."))
 
     # ---------- library ----------
+    def _analysis(self, s: Session) -> analysis.Analysis:
+        if s.id not in self.analyses:
+            self.analyses[s.id] = analysis.analyze(s)
+        return self.analyses[s.id]
+
     def refresh_library(self, select: Optional[int] = None):
+        """Reload the list, keeping the selection unless `select` names a session."""
+        if select is None:
+            select = next(iter(self.lib_tree.selection()), None)
         self.lib_tree.delete(*self.lib_tree.get_children())
         self.sessions = {}
         for s in self.lib.list():
-            st = analysis.analyze(s).stats
+            st = self._analysis(s).stats
             iid = str(s.id)
             self.sessions[iid] = s
             label = s.start.strftime("%a %d %b %Y  %H:%M") + (f"  — {s.name}" if s.name else "")
@@ -646,11 +698,12 @@ class App:
                 analysis.fmt_duration(st.below_90_s) if st.below_90_s else "0",
                 st.pulse_mean if st.pulse_mean is not None else "–",
                 st.odi3 if st.odi3 is not None else "–"))
-        if select is None and self.sessions:
-            select = int(next(iter(self.sessions)))  # newest first
-        if select is not None and str(select) in self.sessions:
-            self.lib_tree.selection_set(str(select))
-            self.lib_tree.see(str(select))
+        iid = str(select)
+        if iid not in self.sessions:
+            iid = next(iter(self.sessions), None)   # newest first
+        if iid:
+            self.lib_tree.selection_set(iid)
+            self.lib_tree.see(iid)
         else:
             self._on_select()
 
@@ -660,25 +713,12 @@ class App:
     def _on_select(self):
         sel = self._selected()
         s = sel[0] if sel else None
-        self.chart.show(s)
-        if not s:
-            self.stats_var.set("")
-            return
-        st = analysis.analyze(s).stats
-        fd = analysis.fmt_duration
-        parts = [f"{s.start:%A %d %B %Y, %H:%M:%S} → {s.end:%H:%M:%S}",
-                 f"recorded {fd(st.duration_s)}, valid {fd(st.valid_s)}"]
-        if st.spo2_mean is not None:
-            parts.append(f"SpO₂ lowest {st.spo2_min}%, avg {st.spo2_mean}")
-            parts.append(f"<90%: {fd(st.below_90_s)} (longest {fd(st.longest_below_90_s)})")
-            if st.at_most_80_s:
-                parts.append(f"≤80%: {fd(st.at_most_80_s)} (longest {fd(st.longest_at_most_80_s)})")
-            parts.append(f"pulse {st.pulse_min}–{st.pulse_max} (avg {st.pulse_mean})")
-            odi = lambda v: "–" if v is None else v
-            parts.append(f"ODI3 {odi(st.odi3)}/h, ODI4 {odi(st.odi4)}/h")
-        if s.notes:
-            parts.append("notes: " + s.notes.replace("\n", " "))
-        self.stats_var.set("   •   ".join(parts))
+        shown = self.chart.session
+        if s is None:
+            self.chart.show(None, [])
+        elif shown is None or shown.id != s.id:   # else keep the zoom, e.g. after a rename
+            self.chart.show(s, self._analysis(s).dips)
+        self.stats_var.set(stats_text(s, self._analysis(s).stats) if s else "")
 
     def _on_chart_change(self):
         c = self.chart
@@ -686,12 +726,8 @@ class App:
             self.dip_var.set("")
         elif c.selected is not None:
             self.dip_var.set(dip_text(c.dips[c.selected], c.selected, len(c.dips), c.session))
-        elif c.dips:
-            n_rise = sum(1 for d in c.dips if d.with_pulse_rise)
-            self.dip_var.set(f"{len(c.dips)} dips of ≥3 points (shaded); {n_rise} followed by a pulse rise "
-                             f"of ≥{analysis.PULSE_RISE_BPM} bpm (▲)")
         else:
-            self.dip_var.set("No dips of ≥3 points in this session")
+            self.dip_var.set("Click a dip for details" if c.dips else "No dips in this session")
 
     def export(self, fmt: str):
         sel = self._selected()
@@ -764,6 +800,7 @@ class App:
             self._show_device(self.info)
 
     def _close(self):
+        self.root.after_cancel(self._pump_id)
         self.lib.close()
         self.root.destroy()
 
@@ -775,6 +812,10 @@ def run(library_path: Optional[Path] = None) -> int:
     except Exception:  # noqa: BLE001 - not on Windows / older Windows
         pass
     root = tk.Tk()
-    App(root, library_path)
+    try:
+        App(root, library_path)
+    except (OSError, sqlite3.Error) as e:
+        messagebox.showerror("CMS50 Manager", f"Could not open the library: {e}")
+        return 1
     root.mainloop()
     return 0

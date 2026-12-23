@@ -144,8 +144,9 @@ def find_dips(spo2: list[int]) -> list[Dip]:
         fell DIP_DROP again. The next dip starts at the peak between them and
         keeps the baseline, so repeated dips are measured from the level
         before the first one.
-      * DIP_MAX_S after first reaching DIP_DROP. The baseline then restarts
-        from the latest readings, so it adapts to a lasting change of level.
+      * DIP_MAX_S after first reaching DIP_DROP. The dip then ends at its last
+        reading that low, and the baseline restarts from the latest readings,
+        so it adapts to a lasting change of level.
     A dip counts if it spent at least DIP_LOW_S seconds in total at DIP_DROP or
     more below the baseline.
 
@@ -200,7 +201,11 @@ def find_dips(spo2: list[int]) -> list[Dip]:
                 end, reason = j - RECOVERY_S + 1, "recovery"
                 break
         if low_s >= DIP_LOW_S:
-            dips.append(Dip(anchor + 1, end, base, nadir, nadir_at, reason == "recovery"))
+            dip_end = end
+            if reason == "timeout":
+                while spo2[dip_end - 1] > base - DIP_DROP:
+                    dip_end -= 1
+            dips.append(Dip(anchor + 1, dip_end, base, nadir, nadir_at, reason == "recovery"))
         elif reason == "recovery":
             history.extend(spo2[i:end])
         if reason == "timeout":
