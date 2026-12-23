@@ -24,7 +24,7 @@ from pathlib import Path
 
 # Files that hold recordings or exports, whatever their content.
 DATA_FILES = re.compile(
-    r"(^|/)(exports/|[^/]*\.(db|db-journal|sqlite3?|csv|spo2?|spor)$|oximetry_[^/]*$)",
+    r"(^|/)(exports/|[^/]*\.(db|db-journal|sqlite3?|csv|json|spo2?|spor)$|oximetry_[^/]*$)",
     re.IGNORECASE)
 
 # Phrases that usually mean a result from a real recording is being quoted.

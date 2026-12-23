@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import analysis, service
 from .protocol import OximeterError, find_ports
+from .report import report_text
 from .store import Library
 
 
@@ -42,6 +43,8 @@ def main(argv: list[str] | None = None) -> int:
     ex.add_argument("-o", "--out", type=Path, default=Path("."), help="output folder")
     ex.add_argument("--format", choices=["csv", "json"], default="csv")
     ex.add_argument("--summary", action="store_true", help="also write sessions_summary.csv")
+    rp = sub.add_parser("report", help="print a plain-text summary for a clinician")
+    rp.add_argument("ids", nargs="*", type=int, help="library ids (default: all)")
     rm = sub.add_parser("delete", help="delete sessions from the library")
     rm.add_argument("ids", nargs="+", type=int)
     sub.add_parser("sync-clock", help="set the oximeter clock to this PC's time")
@@ -94,6 +97,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(fn(s, args.out / analysis.default_filename(s, args.format)))
             if args.summary:
                 print(analysis.export_summary_csv(sessions, args.out / "sessions_summary.csv"))
+        elif args.cmd == "report":
+            sessions = [lib.get(i) for i in args.ids] if args.ids else lib.list()
+            print(report_text([(s, analysis.analyze(s)) for s in sessions]), end="")
         elif args.cmd == "delete":
             for i in args.ids:
                 lib.get(i)   # raises if there's no such session

@@ -69,7 +69,11 @@ session and 1 Hz SpO₂/pulse samples. To use a different file, pass
   The cells are blank for seconds when the oximeter had no reading (finger out).
 * **JSON**: metadata, stats, the list of dips, and `spo2` / `pulse` arrays
   (`null` = no reading).
-* **Summary CSV**: one row per session with the headline stats.
+* **Summary CSV**: one row per session with every statistic.
+* **Doctor report**: a plain-text summary to paste into a message to a
+  clinician: totals over all recordings, then each recording, then how it was
+  measured. Session names and notes are left out. It covers all recordings
+  unless you select two or more.
 
 ## Command line
 
@@ -79,6 +83,7 @@ session and 1 Hz SpO₂/pulse samples. To use a different file, pass
 .venv\Scripts\python -m cms50mgr download [N…]  download all new (or numbered) sessions
 .venv\Scripts\python -m cms50mgr list           list the library
 .venv\Scripts\python -m cms50mgr export [ID…] -o DIR [--format csv|json] [--summary]
+.venv\Scripts\python -m cms50mgr report [ID…]    print the doctor report
 .venv\Scripts\python -m cms50mgr delete ID…     remove from the library (not the device)
 .venv\Scripts\python -m cms50mgr sync-clock     set the oximeter's clock to this PC
 ```

@@ -10,11 +10,12 @@ import tkinter as tk
 import traceback
 from datetime import timedelta
 from pathlib import Path
-from tkinter import filedialog, font as tkfont, messagebox, simpledialog, ttk
+from tkinter import filedialog, font as tkfont, messagebox, scrolledtext, simpledialog, ttk
 from typing import Callable, Optional
 
 from . import analysis, service
 from .protocol import OximeterError, find_ports
+from .report import report_text
 from .store import Library, Session
 
 SPO2_COLOR = "#2563eb"
@@ -514,7 +515,8 @@ class App:
         self.lib_tree.bind("<Double-1>", lambda e: self.rename())
         row = ttk.Frame(box)
         row.pack(fill="x", pady=(6, 0))
-        for text, cmd in (("Export CSV…", lambda: self.export("csv")),
+        for text, cmd in (("Doctor report…", self.report),
+                          ("Export CSV…", lambda: self.export("csv")),
                           ("Export JSON…", lambda: self.export("json")),
                           ("Summary CSV…", self.export_summary),
                           ("Rename…", self.rename), ("Notes…", self.edit_notes),
@@ -749,8 +751,35 @@ class App:
                 fn(s, Path(folder) / analysis.default_filename(s, fmt))
             self.status_var.set(f"Exported {len(sel)} sessions to {folder}")
 
+    def _several(self) -> list[Session]:
+        """The selected sessions if there are two or more, otherwise all."""
+        sel = self._selected()
+        return sel if len(sel) > 1 else list(self.sessions.values())
+
+    def report(self):
+        """Show the clinician report, ready to copy."""
+        sessions = self._several()
+        text = report_text([(s, self._analysis(s)) for s in sessions])
+        win = tk.Toplevel(self.root)
+        win.title(f"Doctor report: {len(sessions)} recordings")
+        win.transient(self.root)
+        row = ttk.Frame(win)
+        row.pack(side="bottom", fill="x", padx=8, pady=(0, 8))
+        box = scrolledtext.ScrolledText(win, width=84, height=34, wrap="word", font=("Segoe UI", 10))
+        box.insert("1.0", text)
+        box.configure(state="disabled")
+        box.pack(fill="both", expand=True, padx=8, pady=8)
+
+        def copy():
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+            self.status_var.set("Report copied to the clipboard.")
+        ttk.Button(row, text="Copy", command=copy).pack(side="right")
+        ttk.Label(row, text="Covers all recordings unless you select two or more in the library.",
+                  foreground=AXIS).pack(side="left")
+
     def export_summary(self):
-        sessions = self._selected() or list(self.sessions.values())
+        sessions = self._several()
         path = filedialog.asksaveasfilename(defaultextension=".csv", initialfile="sessions_summary.csv",
                                             filetypes=[("CSV", "*.csv")])
         if path:

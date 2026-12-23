@@ -1,19 +1,13 @@
-# CMS50F Pulse Oximeter Workspace
+# CMS50 Manager
 
 Tools for downloading, keeping, and reporting overnight SpO₂/pulse recordings
 from a Contec CMS50F wrist pulse oximeter. A typical use is collecting a few
 weeks of overnight sessions for a sleep evaluation, then giving the clinician
-a clear summary. The summary covers dips below 90% and 80%, how long they
-lasted, averages, and similar measures.
+a clear summary. The summary covers time below 90% and 80%, dips,
+averages, and similar measures.
 
-## What's here
-
-| Path | What it is |
-|---|---|
-| `cms50-manager/` | **The app.** CMS50 Manager downloads sessions from the oximeter into a local library, charts them, and exports CSV/JSON. Start here. |
-| `sleepyhead/` | Reference only: a clone of the old SleepyHead source, with small build patches. The oximeter protocol was worked out from it. |
-| `build_sleepyhead/`, `SleepyHead-dist/`, `deps/` | Reference only: the SleepyHead build and its zlib dependency. Kept for comparison; not needed by the app. |
-| `exports/` | A (header-only) CSV export that SleepyHead produced. This is why the app was written. |
+The app is **CMS50 Manager**, in [`cms50-manager/`](cms50-manager/README.md).
+It runs on Windows and needs Python 3.10 or newer.
 
 ## Supported devices
 
@@ -28,7 +22,7 @@ untested or unsupported. See the table in
    oximeter on** so the screen is lit.
 2. Double-click `cms50-manager\CMS50 Manager.cmd`.
 3. Click **Read oximeter**, then **Download new**.
-4. Check the session in the Library (chart and stats). Optionally give it a
+4. Check the recording in the Library (chart and stats). Optionally give it a
    name, or add notes such as "slept on back" or "woke at 3am".
 
 Things learned about the device:
@@ -42,6 +36,8 @@ Things learned about the device:
 * Start times come from the oximeter's clock. Use **Set oximeter clock** if
   they look wrong.
 
+When you have enough recordings, click **Doctor report…** and copy the text.
+
 ## Your data
 
 * Library: `Documents\CMS50 Manager\library.db` (SQLite, one row per session,
@@ -54,15 +50,13 @@ documentation, including command-line usage.
 
 ## Status and next steps
 
-* ✅ Download, library, charts, CSV/JSON export, and summary CSV. Verified on
-  the real device.
-* ✅ Desaturation dips (ODI₃/ODI₄) highlighted on the chart, pulse rises after
-  dips, and time and longest stretch below 90% / 80%.
-* ⏳ A **doctor report**: a block of plain text listing the sessions, with time
-  and longest stretch below 90% / 80%, nadir, averages, desaturation index, and
-  so on. The measures exist; the text layout doesn't yet.
+* ✅ Download, library, chart with marked dips, exports, and a plain-text
+  **doctor report**. Downloading is verified on the real device.
 * 🔍 Sleep stages from Google Health (Fitbit), to line up with the oximetry:
   feasibility notes in [`docs/google-health-sleep.md`](docs/google-health-sleep.md).
 * Ideas: erase sessions from the device after download; a single-file .exe.
+
+The protocol was worked out from [SleepyHead](https://gitlab.com/sleepyhead/sleepyhead-code)
+and its successor [OSCAR](https://gitlab.com/CrimsonNape/OSCAR-code). No code was copied from them.
 
 > The statistics are for sharing with a clinician. They are not a diagnosis.

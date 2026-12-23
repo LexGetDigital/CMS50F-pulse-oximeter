@@ -2,7 +2,7 @@
 
 Guidance for maintaining this workspace. The active project is
 **`cms50-manager/`**, a Python app that downloads overnight SpO₂/pulse
-recordings from a Contec CMS50F oximeter and will produce a summary for a
+recordings from a Contec CMS50F oximeter and produces a summary for a
 sleep doctor. Everything else is reference material.
 
 ## Context that shapes decisions
@@ -59,6 +59,7 @@ cms50-manager/
     protocol.py         serial protocol: packet framing, commands, download
     store.py            SQLite library (Session, Library), sample packing
     analysis.py         dips and stats (analyze -> Analysis), CSV/JSON/summary export
+    report.py           plain-text summary for a clinician
     service.py          device+library operations shared by CLI and GUI
     cli.py              argparse CLI; no subcommand = GUI
     gui.py              tkinter app; Chart is a hand-drawn Canvas (no matplotlib):
@@ -66,13 +67,14 @@ cms50-manager/
   tests/fakes.py             FakeOximeter (simulated CMS50F) and make_session
   tests/test_device.py       protocol, library, CLI against the simulated oximeter
   tests/test_analysis.py     statistics on synthetic traces
+  tests/test_report.py       the clinician report, word for word
   tests/test_gui.py          the window on a synthetic library, off screen
 tools/privacy_check.py      commit hook: blocks data files and real-data references
 docs/                       design notes (google-health-sleep.md: planned Fitbit sleep import)
-sleepyhead/             SleepyHead source (GPLv3), locally patched to build. Reference only.
-build_sleepyhead/, SleepyHead-dist/, deps/   SleepyHead build outputs + zlib. Reference only.
-exports/                a local SleepyHead CSV export (git-ignored). Leave it.
 ```
+
+Some working copies also have untracked, git-ignored reference folders:
+`sleepyhead/` (GPLv3 source), its build outputs, and `exports/`. Leave them.
 
 ## Commands
 
@@ -213,24 +215,23 @@ it for facts, then write our own.
   statistics, `tests/test_gui.py` for the window. Real-device checks are manual (`-v device`), and the user
   has to switch the oximeter on first.
 
-## Roadmap: doctor report (next major feature)
+## Doctor report (`cms50mgr/report.py`)
 
-The report is a **plain-text block** to paste into a message to a clinician,
-such as a patient-portal message. Design the layout by looking at real
-overnight data locally, but keep any examples in the repo synthetic.
-Likely contents, per session and in total:
+A **plain-text block** to paste into a message to a clinician, such as a
+patient-portal message. Rules:
 
-* Date, start/end, recorded time vs valid (artifact-free) time
-* SpO₂: mean, nadir (lowest value), time and % of valid time below 90%, at
-  88% or lower and at 80% or lower, and the **longest continuous stretch** at each
-  (all in `analysis.analyze`).
-* Desaturation index: ODI 3% and 4% per hour, with the definition stated, and
-  how many dips were followed by a pulse rise. The definitions are the
-  constants at the top of `analysis.py` and in `cms50-manager/README.md`.
-* Pulse: mean, min, max
-* Totals or averages across all nights, plus the worst night
-* Header with the device, date range, and number of nights
+* Short labelled lines, ASCII only, no tables: it must stay readable in a
+  proportional font.
+* No session names or notes, no diagnosis, no severity labels, no AHI and no
+  apnea wording. Percentages and rates are of usable recording time.
+* Totals are pooled over all seconds, never averages of nightly averages.
+* The pulse response to dips is left out: it isn't specific to breathing.
+* Say "recordings", identified by start time, not "nights": a recording that
+  starts after midnight belongs to the evening before.
 
-Plain text must stay readable in a proportional font (portal message box), so
-use short labelled lines, not wide tables. Other ideas: erase-after-download
-with confirmation, and packaging as a single .exe.
+Deliberately not done, so don't add without a new reason: interpolating gaps,
+artifact masks (a flatline rule flags ordinary data), configurable thresholds,
+confidence scores, and an oxygen "area" metric that could be mistaken for
+hypoxic burden.
+
+Ideas: erase after download with confirmation; packaging as a single .exe.

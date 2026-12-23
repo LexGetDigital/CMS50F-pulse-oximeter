@@ -105,7 +105,7 @@ class Device(unittest.TestCase):
 
     def test_cli_reports_unknown_ids(self):
         path = str(Path(self.tmp.name) / "cli.db")
-        for args in (["download", "9"], ["export", "99"], ["delete", "99"]):
+        for args in (["download", "9"], ["export", "99"], ["delete", "99"], ["report", "99"]):
             err = io.StringIO()
             with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(cli.main(["--port", "COMX", "--library", path, *args]), 1)

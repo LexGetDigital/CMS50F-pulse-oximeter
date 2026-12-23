@@ -104,6 +104,16 @@ class Window(unittest.TestCase):
         self.assertEqual(self.app.dip_var.get(), "")
         self.chart.show(shown, dips)
 
+    def test_report_covers_all_or_the_selected_sessions(self):
+        self.app.report()
+        self.app.lib_tree.selection_set(list(self.app.sessions))
+        self.root.update()
+        self.app.report()
+        windows = [w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel)]
+        self.assertEqual([w.title() for w in windows], ["Doctor report: 2 recordings"] * 2)
+        for w in windows:
+            w.destroy()
+
     def test_button_errors_are_shown(self):
         with mock.patch.object(gui.messagebox, "showerror") as shown, \
                 mock.patch.object(gui.traceback, "print_exception"):
