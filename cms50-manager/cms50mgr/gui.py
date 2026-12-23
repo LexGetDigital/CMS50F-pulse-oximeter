@@ -26,7 +26,6 @@ DIP_FILL = "#fef08a"       # shaded desaturation dip
 DIP_SEL_FILL = "#fde047"
 DIP_EDGE = "#b45309"
 RISE_FILL = "#fde68a"      # pulse window of a dip followed by a pulse rise
-EPISODE_COLOR = "#7c3aed"  # multi-dip episode bar and its reference level
 SEL_FILL = "#93c5fd"       # drag-to-zoom selection
 SEL_EDGE = "#1d4ed8"
 
@@ -48,8 +47,6 @@ class Chart(tk.Canvas):
         super().__init__(master, background="white", highlightthickness=0, **kw)
         self.session: Optional[Session] = None
         self.dips: list[analysis.Dip] = []
-        self.episodes: list[analysis.Episode] = []   # multi-dip episodes only
-        self.ep_selected: Optional[int] = None
         self.selected: Optional[int] = None
         self.v0, self.v1 = 0, 1
         self.on_change = on_change
@@ -72,12 +69,6 @@ class Chart(tk.Canvas):
     def show(self, s: Optional[Session]) -> None:
         self.session = s
         self.dips = analysis.session_dips(s) if s and s.samples else []
-        if s and s.samples:
-            o2 = [o if (o and p) else 0 for o, p in s.samples]
-            self.episodes = [e for e in analysis.find_episodes(o2, self.dips) if e.dips > 1]
-        else:
-            self.episodes = []
-        self.ep_selected: Optional[int] = None
         self.selected = None
         self.v0, self.v1 = 0, max(1, len(s.samples)) if s else 1
         self._changed()
@@ -91,29 +82,11 @@ class Chart(tk.Canvas):
         if k is None or not (0 <= k < len(self.dips)):
             return
         self.selected = k
-        self.ep_selected = None
         if zoom:
             d = self.dips[k]
             span = max(600, d.length_s + 240)       # at least 10 minutes of context
             mid = (d.start + d.end + analysis.PULSE_POST_S) // 2
             self._set_view(mid - span // 2, mid + span // 2)
-        self._changed()
-
-    def step_episode(self, direction: int) -> None:
-        if not self.episodes:
-            return
-        if self.ep_selected is None:
-            mid = (self.v0 + self.v1) / 2
-            order = [k for k, e in enumerate(self.episodes)
-                     if (e.start > mid if direction > 0 else e.start < mid)]
-            k = (order[0] if direction > 0 else order[-1]) if order else (
-                0 if direction > 0 else len(self.episodes) - 1)
-        else:
-            k = (self.ep_selected + direction) % len(self.episodes)
-        self.ep_selected = k
-        self.selected = None
-        e = self.episodes[k]
-        self._set_view(e.start - 180, e.end + 180)
         self._changed()
 
     def step_dip(self, direction: int) -> None:
@@ -177,7 +150,6 @@ class Chart(tk.Canvas):
         self._ranges = [(top, o_lo, 100, 0), (bot, p_lo, p_hi, 1)]
         self._shade_dips(top, bot)
         self._panel(top, o_lo, 100, 0, SPO2_COLOR, "SpO₂ %")
-        self._episodes(top, o_lo, 100)
         self._panel(bot, p_lo, p_hi, 1, PULSE_COLOR, "Pulse bpm")
         self._pulse_markers(bot, p_lo, p_hi)
         self._time_axis(bot)
@@ -204,23 +176,6 @@ class Chart(tk.Canvas):
                 if xs:
                     self.create_rectangle(xs[0], bot[1], xs[1], bot[3], width=0,
                                           fill=RISE_FILL, tags=("dip", f"dip{k}"))
-
-    def _episodes(self, box, lo, hi) -> None:
-        """Bar along the top of the SpO2 panel for each multi-dip episode, and a
-        dashed line at the level the episode is measured from."""
-        for k, e in enumerate(self.episodes):
-            xs = self._span_x(e.start, e.end, box)
-            if not xs:
-                continue
-            sel = k == self.ep_selected
-            self.create_rectangle(xs[0], box[1] + 1, xs[1], box[1] + (8 if sel else 6),
-                                  fill=EPISODE_COLOR, outline="")
-            y = self._y(box, lo, hi, e.reference)
-            self.create_line(xs[0], y, xs[1], y, fill=EPISODE_COLOR, dash=(6, 3), width=1.5)
-            if xs[1] - xs[0] > 60:
-                self.create_text(xs[0] + 3, box[1] + 10, anchor="nw", fill=EPISODE_COLOR,
-                                 font=("Segoe UI", 8, "bold"),
-                                 text=f"episode −{e.depth:.0f} from {e.reference:.0f}%")
 
     def _pulse_markers(self, box, lo, hi) -> None:
         for d in self.dips:
@@ -369,7 +324,7 @@ class Chart(tk.Canvas):
                 x0, x1 = sorted((min(max(x, top[0]), top[2]), min(max(e.x, top[0]), top[2])))
                 if x1 - x0 >= 4:
                     self._set_view(self._index_at(x0), self._index_at(x1))
-                    self.selected = self.ep_selected = None
+                    self.selected = None
                     self._changed()
             elif self.on_change:
                 self.on_change()
@@ -395,9 +350,6 @@ class Chart(tk.Canvas):
         k = self._dip_at(fi)
         if k is not None:
             lines.append(dip_text(self.dips[k], k, len(self.dips), s))
-        for j, ep in enumerate(self.episodes):
-            if ep.start <= fi < ep.end:
-                lines.append(episode_text(ep, j, len(self.episodes), s))
         anchor = "ne" if e.x > top[2] - 320 else "nw"
         tid = self.create_text(e.x + (-6 if anchor == "ne" else 6), top[1] + 18, text="\n".join(lines),
                                anchor=anchor, font=("Segoe UI", 9), tags="hover")
@@ -406,13 +358,6 @@ class Chart(tk.Canvas):
             bg = self.create_rectangle(bb[0] - 3, bb[1] - 2, bb[2] + 3, bb[3] + 2,
                                        fill="white", outline=GRID, tags="hover")
             self.tag_lower(bg, tid)
-
-
-def episode_text(e: "analysis.Episode", k: int, n: int, s: Session) -> str:
-    t = (s.start + timedelta(seconds=e.start)).strftime("%H:%M:%S")
-    return (f"Episode {k + 1} of {n} at {t}: {analysis.fmt_duration(e.length_s)}, {e.dips} dips, "
-            f"{e.reference:.0f}% → {e.nadir}% (−{e.depth:.0f}), "
-            f"{analysis.fmt_duration(e.below_90_s)} below 90%")
 
 
 def dip_text(d: "analysis.Dip", k: int, n: int, s: Session) -> str:
@@ -460,7 +405,6 @@ class App:
         nav.pack(fill="x", pady=(0, 2))
         ttk.Button(nav, text="◀ Previous dip", command=lambda: self.chart.step_dip(-1)).pack(side="left")
         ttk.Button(nav, text="Next dip ▶", command=lambda: self.chart.step_dip(1)).pack(side="left", padx=(4, 0))
-        ttk.Button(nav, text="Next episode ▶", command=lambda: self.chart.step_episode(1)).pack(side="left", padx=(4, 0))
         ttk.Button(nav, text="Whole night", command=lambda: self.chart.whole_night()).pack(side="left", padx=(4, 8))
         self.dip_var = tk.StringVar()
         ttk.Label(nav, textvariable=self.dip_var, font=("Segoe UI", 9)).pack(side="left")
@@ -732,9 +676,6 @@ class App:
             parts.append(f"pulse {st.pulse_min}–{st.pulse_max} (avg {st.pulse_mean})")
             odi = lambda v: "–" if v is None else v
             parts.append(f"ODI3 {odi(st.odi3)}/h, ODI4 {odi(st.odi4)}/h")
-            if st.multi_dip_episodes:
-                parts.append(f"{st.multi_dip_episodes} multi-dip episode(s), deepest −{st.deepest_episode:.0f}, "
-                             f"longest {fd(st.longest_episode_s)}")
         if s.notes:
             parts.append("notes: " + s.notes.replace("\n", " "))
         self.stats_var.set("   •   ".join(parts))
@@ -745,14 +686,10 @@ class App:
             self.dip_var.set("")
         elif c.selected is not None:
             self.dip_var.set(dip_text(c.dips[c.selected], c.selected, len(c.dips), c.session))
-        elif c.ep_selected is not None:
-            self.dip_var.set(episode_text(c.episodes[c.ep_selected], c.ep_selected,
-                                          len(c.episodes), c.session))
         elif c.dips:
             n_rise = sum(1 for d in c.dips if d.with_pulse_rise)
-            ep = f"; {len(c.episodes)} multi-dip episode{'s' if len(c.episodes) != 1 else ''} (purple)" if c.episodes else ""
             self.dip_var.set(f"{len(c.dips)} dips of ≥3 points (shaded); {n_rise} followed by a pulse rise "
-                             f"of ≥{analysis.PULSE_RISE_BPM} bpm (▲){ep}")
+                             f"of ≥{analysis.PULSE_RISE_BPM} bpm (▲)")
         else:
             self.dip_var.set("No dips of ≥3 points in this session")
 

@@ -45,11 +45,8 @@ Selecting it and clicking **Download selected** checks it again.
 * **Yellow bands** on the SpO₂ panel mark desaturation dips (definition below).
   If a dip was followed by a pulse rise, the pulse panel is shaded too, with a
   ▲ at the pulse peak.
-* A **purple bar** along the top marks an episode of several dips (definition
-  below), with a dashed purple line at the level it's measured from.
 * SpO₂ readings **below 90%** are drawn in orange. Dashed lines mark 90% and 80%.
-* **Previous dip / Next dip** zoom to each dip with 10 minutes of context, and
-  **Next episode** zooms to each multi-dip episode.
+* **Previous dip / Next dip** zoom to each dip with 10 minutes of context.
   **Drag across the chart to zoom to that stretch of time** (the selection
   shows its start, end and length). Scroll to zoom around the pointer,
   right-drag (or Shift+drag) to pan, and click **Whole night** or double-click
@@ -99,12 +96,6 @@ Add `-v` to print the raw serial traffic, and `--port COM3` to skip auto-detecti
     30 s after it ends is at least 6 bpm above the average pulse in the 30 s
     before the dip. The threshold was chosen so that random moments without
     a dip rarely meet the same test.
-  * **Episode:** consecutive dips that start within 10 minutes of each other
-    with no recovery in between, where recovery means 30 consecutive valid
-    seconds within 1 point of the level before the episode's first dip. The
-    episode is measured from that level, so its depth stays right even when
-    SpO₂ settles lower between dips. (Each dip's own baseline follows the
-    lowered level, so the later dips look shallower on their own.)
   * **Time below 90% / 80%** counts valid seconds only. The **longest
     stretch** is the longest run of consecutive valid seconds below the
     threshold. A second with no reading ends a stretch.

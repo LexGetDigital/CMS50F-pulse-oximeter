@@ -23,9 +23,6 @@ DIP_MIN_LEN_S = 10        # a dip must last at least 10 s
 PULSE_PRE_S = 30          # pre-dip pulse = mean of the 30 s before the dip
 PULSE_POST_S = 30         # look for the pulse peak up to 30 s after the dip ends
 PULSE_RISE_BPM = 6        # a rise of at least this much counts as "followed by a pulse rise"
-EPISODE_MAX_GAP_S = 600   # dips at most 10 min apart can belong to one episode...
-EPISODE_RECOVERY_S = 30   # ...unless SpO2 recovered in between: 30 consecutive valid
-EPISODE_RECOVERY_PTS = 1  # seconds within 1 point of the episode's starting level
 
 
 @dataclass
@@ -62,26 +59,6 @@ class Dip:
 
 
 @dataclass
-class Episode:
-    """A run of dips without recovery in between, measured from the level
-    before the first dip (see find_episodes). `end` is exclusive."""
-    start: int
-    end: int
-    reference: float          # rolling baseline before the first dip
-    nadir: int
-    dips: int
-    below_90_s: int
-
-    @property
-    def length_s(self) -> int:
-        return self.end - self.start
-
-    @property
-    def depth(self) -> float:
-        return self.reference - self.nadir
-
-
-@dataclass
 class Stats:
     duration_s: int
     valid_s: int
@@ -101,10 +78,6 @@ class Stats:
     odi4: Optional[float]
     desat4_events: int
     dips_with_pulse_rise: int  # of the >=3-point dips
-    episodes: int              # dips grouped into episodes (see find_episodes)
-    multi_dip_episodes: int    # episodes made of 2 or more dips
-    deepest_episode: Optional[float]   # points below the pre-episode level
-    longest_episode_s: int
 
 
 def _valid_series(s: Session) -> tuple[list[int], list[int]]:
@@ -193,59 +166,12 @@ def runs_below(spo2: list[int], threshold: int) -> list[tuple[int, int]]:
     return out
 
 
-def find_episodes(spo2: list[int], dips: list[Dip]) -> list[Episode]:
-    """Group dips into episodes, so a stretch where SpO2 settles lower and
-    then dips again is measured from where it started.
-
-    Consecutive dips join one episode when the next dip starts at most
-    EPISODE_MAX_GAP_S after the previous one ends, and SpO2 did not recover in
-    between. Recovered means EPISODE_RECOVERY_S consecutive valid seconds at or
-    above the episode's reference minus EPISODE_RECOVERY_PTS; a second with no
-    reading breaks such a run. The reference is the rolling baseline of the
-    episode's first dip, i.e. the level before the episode began. The episode
-    runs from the first dip's start to the last dip's end; its depth is the
-    reference minus the lowest valid reading in that span. A single dip is an
-    episode of one, with the same depth as the dip. The rolling baseline
-    follows a lowered level, so a later dip in a long episode looks shallower
-    as a dip than it is from the episode's reference."""
-
-    def recovered(a: int, b: int, ref: float) -> bool:
-        run = 0
-        for v in spo2[a:b]:
-            run = run + 1 if v and v >= ref - EPISODE_RECOVERY_PTS else 0
-            if run >= EPISODE_RECOVERY_S:
-                return True
-        return False
-
-    groups: list[list[Dip]] = []
-    for d in dips:
-        if groups:
-            g = groups[-1]
-            if (d.start - g[-1].end <= EPISODE_MAX_GAP_S
-                    and not recovered(g[-1].end, d.start, g[0].baseline)):
-                g.append(d)
-                continue
-        groups.append([d])
-    out = []
-    for g in groups:
-        a, b = g[0].start, g[-1].end
-        span = [v for v in spo2[a:b] if v]
-        out.append(Episode(a, b, g[0].baseline, min(span), len(g),
-                           sum(1 for v in span if v < 90)))
-    return out
-
-
 def session_dips(s: Session) -> list[Dip]:
     """The >=3-point dips of a session, with their pulse response."""
     o2, pr = _valid_series(s)
     dips = find_dips(o2)
     attach_pulse(dips, pr)
     return dips
-
-
-def session_episodes(s: Session) -> list[Episode]:
-    o2, _ = _valid_series(s)
-    return find_episodes(o2, find_dips(o2))
 
 
 def compute(s: Session) -> Stats:
@@ -255,7 +181,6 @@ def compute(s: Session) -> Stats:
     dips = find_dips(o2_all)
     attach_pulse(dips, pr_all)
     dips4 = find_dips(o2_all, drop=4)
-    eps = find_episodes(o2_all, dips)
     hours = len(o2) / 3600
 
     def per_h(n: int) -> Optional[float]:
@@ -283,10 +208,6 @@ def compute(s: Session) -> Stats:
         odi4=per_h(len(dips4)),
         desat4_events=len(dips4),
         dips_with_pulse_rise=sum(1 for d in dips if d.with_pulse_rise),
-        episodes=len(eps),
-        multi_dip_episodes=sum(1 for e in eps if e.dips > 1),
-        deepest_episode=round(max(e.depth for e in eps), 1) if eps else None,
-        longest_episode_s=max((e.length_s for e in eps), default=0),
     )
 
 
@@ -319,8 +240,6 @@ def export_json(s: Session, path: Path) -> Path:
         "stats": asdict(compute(s)),
         "dips": [dict(asdict(d), length_s=d.length_s, depth=round(d.depth, 1),
                       with_pulse_rise=d.with_pulse_rise) for d in session_dips(s)],
-        "episodes": [dict(asdict(e), length_s=e.length_s, depth=round(e.depth, 1))
-                     for e in session_episodes(s)],
         "spo2": [o or None for o, p in s.samples],
         "pulse": [p or None for o, p in s.samples],
     }
@@ -335,9 +254,7 @@ def export_summary_csv(sessions: list[Session], path: Path) -> Path:
         w.writerow(["id", "start", "end", "name", "duration", "valid_s", "spo2_mean",
                     "spo2_min", "pulse_mean", "pulse_min", "pulse_max",
                     "below_90_s", "longest_below_90_s", "below_80_s", "longest_below_80_s",
-                    "odi3_per_h", "odi4_per_h", "dips3", "dips3_with_pulse_rise",
-                    "episodes", "multi_dip_episodes", "deepest_episode_pts",
-                    "longest_episode_s", "notes"])
+                    "odi3_per_h", "odi4_per_h", "dips3", "dips3_with_pulse_rise", "notes"])
         for s in sessions:
             st = compute(s)
             w.writerow([s.id, s.start.isoformat(), s.end.isoformat(), s.name,
@@ -345,8 +262,7 @@ def export_summary_csv(sessions: list[Session], path: Path) -> Path:
                         st.spo2_min, st.pulse_mean, st.pulse_min, st.pulse_max,
                         st.below_90_s, st.longest_below_90_s, st.below_80_s,
                         st.longest_below_80_s, st.odi3, st.odi4, st.desat_events,
-                        st.dips_with_pulse_rise, st.episodes, st.multi_dip_episodes,
-                        st.deepest_episode, st.longest_episode_s, s.notes])
+                        st.dips_with_pulse_rise, s.notes])
     return path
 
 
