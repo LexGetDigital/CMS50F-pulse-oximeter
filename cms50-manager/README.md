@@ -13,7 +13,8 @@ also rebadged under other brand names. They don't all use the same protocol.
 | Device | Status |
 |---|---|
 | **Contec CMS50F** (wrist), reports model `CMS50F`, USB cable with Silicon Labs CP210x (VID `10C4`, PID `EA60`), Windows 11 | ✅ **Verified**: device info, session list, and download of stored sessions (1 sample/s). |
-| Other devices using the same command protocol (SleepyHead lists "CMS50F v3.7+ / CMS50H / CMS50I, Pulox PO-400/500") | ⚠️ **Untested.** May work. The app shows a warning for any model other than `CMS50F`. The CMS50H/I data format is implemented from protocol notes but has never been seen on real hardware. |
+| Other devices using the same command protocol (SleepyHead lists "CMS50F v3.7+, Pulox PO-400/500") | ⚠️ **Untested.** May work if the model sends recordings in the CMS50F format. The app shows a warning for any model other than `CMS50F`. |
+| CMS50H / CMS50I | ❌ **Not supported.** They answer the same commands but send recordings in a different format. |
 | Older devices with the 19200-baud streaming protocol (SleepyHead lists "CMS50D+ / CMS50E / older CMS50F, Pulox PO-200/300") | ❌ **Not supported.** They won't answer and will look like an oximeter that's switched off. |
 | Other brands and protocols (such as ChoiceMMed MD300W1) and Bluetooth models | ❌ Not supported. |
 

@@ -45,10 +45,6 @@ class Session:
     downloaded_at: Optional[datetime] = None
 
     @property
-    def duration_s(self) -> int:
-        return len(self.samples)
-
-    @property
     def end(self) -> datetime:
         return self.start + timedelta(seconds=len(self.samples))
 

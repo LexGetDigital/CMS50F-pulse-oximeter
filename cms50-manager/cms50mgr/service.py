@@ -75,13 +75,6 @@ class DownloadResult:
         return failed_text(self.valid_s, self.samples) if self.failed else ""
 
 
-def is_new(info: "DeviceInfo", s: DeviceSession, lib: Library) -> bool:
-    """True if a device session is neither in the library nor a known failed recording."""
-    if s.start is None:
-        return True
-    return lib.find(info.key, s.start) is None and lib.failed(info.key, s.start) is None
-
-
 def status(info: "DeviceInfo", s: DeviceSession, lib: Library) -> str:
     """'in library', 'failed recording' or 'new', for device lists."""
     if s.start is not None:
@@ -97,19 +90,22 @@ def download(info: DeviceInfo, indexes: Iterable[int], lib: Library,
              debug: bool = False) -> list[DownloadResult]:
     """Download the given device sessions into the library.
 
+    `info` must still match what's on the device: a new recording replaces the
+    old one, so an outdated listing would store it under the wrong start time.
     progress(session_index, samples_so_far, samples_expected)
     """
-    by_index = {s.index: s for s in info.sessions}
+    listed = {s.index: s for s in info.sessions}
     results = []
     with CMS50F(info.port, debug=debug) as d:
-        d.model()
+        current = {s.index: s for s in d.sessions()}
         for i in indexes:
-            ds = by_index[i]
+            ds = current.get(i)
+            if ds is None:
+                raise OximeterError(f"The oximeter has no session #{i + 1}.")
+            if ds != listed.get(i):
+                raise OximeterError("The recordings on the oximeter have changed. Read it again.")
             samples = d.download(
-                i, expected=ds.duration_s,
-                progress=(lambda n, tot, i=i: progress(i, n, tot)) if progress else None)
-            if not samples:
-                raise OximeterError(f"Session {i + 1} came back empty")
+                ds, progress=(lambda n, tot, i=i: progress(i, n, tot)) if progress else None)
             valid = sum(1 for o, _ in samples if o)
             if valid < MIN_VALID_S:
                 if ds.start is not None:

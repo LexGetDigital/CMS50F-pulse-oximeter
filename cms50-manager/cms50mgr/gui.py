@@ -642,15 +642,12 @@ class App:
     def download_new(self):
         def go():
             idx = [s.index for s in self.info.sessions
-                   if service.is_new(self.info, s, self.lib)]
-            if not idx:
+                   if service.status(self.info, s, self.lib) == "new"]
+            if idx:
+                self._download(idx)
+            else:
                 self.status_var.set("Nothing new on the oximeter.")
-                return
-            self._download(idx)
-        if self.info is None:
-            self.read_device(then=go)
-        else:
-            go()
+        self.read_device(then=go)   # always re-read: the recording may have been replaced
 
     def download_selected(self):
         sel = [int(i) for i in self.dev_tree.selection()]
@@ -687,7 +684,7 @@ class App:
             return
         port = self._port()
         self._run("Setting clock…", lambda: service.sync_clock(port),
-                  lambda t: self.status_var.set(f"Oximeter clock set to {t:%Y-%m-%d %H:%M:%S}."))
+                  lambda t: self.status_var.set(f"Sent {t:%Y-%m-%d %H:%M:%S}. Check the oximeter's clock."))
 
     # ---------- library ----------
     def refresh_library(self, select: Optional[int] = None):

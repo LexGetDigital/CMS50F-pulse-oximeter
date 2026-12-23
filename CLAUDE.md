@@ -63,7 +63,9 @@ cms50-manager/
     cli.py              argparse CLI; no subcommand = GUI
     gui.py              tkinter app; Chart is a hand-drawn Canvas (no matplotlib):
                         min/max binning, shaded dips, wheel zoom, drag pan
-  tests/test_end_to_end.py   simulated CMS50F (FakeOximeter) + parser/library/export tests
+  tests/fakes.py             FakeOximeter (simulated CMS50F) and make_session
+  tests/test_device.py       protocol, library, CLI against the simulated oximeter
+  tests/test_analysis.py     statistics on synthetic traces
 tools/privacy_check.py      commit hook: blocks data files and real-data references
 docs/                       design notes (google-health-sleep.md: planned Fitbit sleep import)
 sleepyhead/             SleepyHead source (GPLv3), locally patched to build. Reference only.
@@ -79,7 +81,7 @@ After cloning, install the privacy hooks once, from the repo root:
 Run from `cms50-manager/`, in PowerShell:
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests   # tests (no device needed, ~8 s)
+.\.venv\Scripts\python.exe -m unittest discover -s tests   # tests (no device needed)
 .\.venv\Scripts\python.exe -m cms50mgr -v device           # talk to the real oximeter; -v dumps TX/RX
 .\.venv\Scripts\python.exe -m cms50mgr list                # sessions in the real library (read-only)
 .\.venv\Scripts\python.exe -m cms50mgr --library $env:TEMP\t.db gui   # GUI on a scratch library
@@ -108,7 +110,12 @@ Run from `cms50-manager/`, in PowerShell:
 * Session duration: the raw value ÷ 2 equals the sample count (1 Hz). Session
   data arrives as `0x0F` packets with 3 (SpO₂, pulse) pairs each, and the last
   packet is padded. `pulse == 0xFF` or SpO₂ outside 1–100 means no reading.
-* There's no end-of-data marker, so the download ends after 2 s of silence.
+* There's no end-of-data marker, so the download ends after `SILENCE_S` of
+  silence. The received sample count must equal the reported length (after
+  trimming the padding); otherwise nothing is saved, because a lost packet
+  would shift every later reading in time.
+* A listing goes stale when a new recording replaces the old one, so
+  `service.download` re-reads the session list and refuses if it changed.
 * Sessions **survive power-off and repeated downloads**, and read back
   byte-identical. A new recording seems to replace the old one (the device held
   one session in testing; overwrite behaviour not confirmed directly).
@@ -120,8 +127,10 @@ Run from `cms50-manager/`, in PowerShell:
   updates the length only when it stops cleanly. Don't trust the reported
   length on its own. `service.download` rejects sessions with fewer than
   `MIN_VALID_S` valid seconds and remembers them in `failed_downloads`.
-* Not yet exercised on hardware: erase, set clock, multiple stored sessions,
-  and the `0x09` (CMS50I) data path.
+* Not yet exercised on hardware: erase, set clock (whether it's acknowledged
+  is unknown), and multiple stored sessions.
+* CMS50H/I models send samples as `0x09` packets and report the length in
+  quarter seconds, per other loaders. Not implemented: we can't verify it.
 * A session date with year 0 means the model has no clock (per OSCAR's
   loader; not seen on our device). `session_start` returns `None`, and
   `service.download` dedupes such sessions on sample content.
@@ -192,8 +201,9 @@ it for facts, then write our own.
   `library.db`. Don't just change `SCHEMA`.
 * GUI work runs device I/O in a worker thread (`App._run`) and returns results
   through the `events` queue. Never touch Tk from the worker.
-* Extend `tests/test_end_to_end.py` (and `FakeOximeter`) for protocol or
-  library changes. Real-device checks are manual (`-v device`), and the user
+* Every behaviour change needs a test: `tests/test_device.py` (and
+  `FakeOximeter`) for protocol or library changes, `tests/test_analysis.py` for
+  statistics. Real-device checks are manual (`-v device`), and the user
   has to switch the oximeter on first.
 
 ## Roadmap: doctor report (next major feature)

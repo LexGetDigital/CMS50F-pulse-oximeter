@@ -14,7 +14,7 @@ from __future__ import annotations
 import time
 from collections import deque
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import datetime
 from typing import Callable, Iterator, Optional
 
 import serial
@@ -27,6 +27,7 @@ TESTED_MODELS = {"CMS50F"}
 VENDOR_ID = 0x10C4   # Silicon Labs CP210x bridge used by the CMS50F
 PRODUCT_ID = 0xEA60
 BAUD = 115200
+SILENCE_S = 2.0      # a download has no end marker; this much silence ends it
 
 # Commands
 CMD_HELLO1 = 0xA7
@@ -39,8 +40,6 @@ CMD_MODEL = 0xA8
 CMD_VENDOR = 0xA9
 CMD_DEVICE_ID = 0xAA
 CMD_USER_INFO = 0xAB
-CMD_ERASE = 0xAE
-CMD_INFO = 0xB0
 CMD_SET_TIME = 0xB1
 CMD_SET_DATE = 0xB2
 
@@ -54,11 +53,8 @@ PKT_DEVICE_ID = 0x04
 PKT_USER = 0x05
 PKT_SESSION_DATE = 0x07
 PKT_SESSION_DURATION = 0x08
-PKT_DATA_CMS50I = 0x09
 PKT_SESSION_COUNT = 0x0A
-PKT_ACK = 0x0B
-PKT_DATA_CMS50F = 0x0F
-PKT_INFO = 0x11
+PKT_SESSION_DATA = 0x0F
 PKT_SESSION_TIME = 0x12
 
 INVALID = 0  # value stored for samples where the finger was out / no reading
@@ -83,7 +79,6 @@ class DeviceSession:
     index: int
     start: Optional[datetime]
     duration_s: int
-    raw_duration: int
 
 
 def find_ports() -> list[tuple[str, str, bool]]:
@@ -108,7 +103,6 @@ class PacketReader:
 
     def __init__(self) -> None:
         self.buf = bytearray()
-        self.dropped = 0
 
     def feed(self, data: bytes) -> list[Packet]:
         """Add bytes; return every complete packet now available."""
@@ -121,13 +115,11 @@ class PacketReader:
             length = PACKET_LENGTHS[t & 0x1F] if t < 0x20 else 0
             if length == 0:
                 i += 1
-                self.dropped += 1
                 continue
             body = self.buf[i + 1:min(i + length, n)]
             if any(b < 0x80 for b in body):
                 # A type byte inside what should be payload: we're out of sync.
                 i += 1
-                self.dropped += 1
                 continue
             if i + length > n:
                 break  # looks valid so far; wait for the rest
@@ -153,7 +145,6 @@ class CMS50F:
         self.ser: Optional[serial.Serial] = None
         self.reader = PacketReader()
         self.pending: deque[Packet] = deque()
-        self.duration_divisor = 2
         self._model: Optional[str] = None
 
     # ---------- connection ----------
@@ -203,7 +194,7 @@ class CMS50F:
                 continue
             last = time.monotonic()
             for p in self.reader.feed(data):
-                if self.debug and p.type != PKT_DATA_CMS50F:
+                if self.debug and p.type != PKT_SESSION_DATA:
                     print("RX", hex(p.type), p.full.hex(" "))
                 self.pending.append(p)
 
@@ -240,8 +231,7 @@ class CMS50F:
                 raise OximeterError(
                     f"The USB cable is connected ({self.port_name}), but the oximeter "
                     "isn't answering. Switch the oximeter on and try again.")
-            self._model = "".join(p.text(2) for p in pkts).replace(" ", "") or "CMS50F"
-            self.duration_divisor = 4 if self._model.startswith(("CMS50I", "CMS50H")) else 2
+            self._model = "".join(p.text(2) for p in pkts).replace(" ", "") or "unknown"
         return self._model
 
     def vendor(self) -> str:
@@ -263,6 +253,8 @@ class CMS50F:
         return p[0].full[2]
 
     def session_start(self, index: int) -> Optional[datetime]:
+        """Start time by the oximeter's clock, or None if it reported an invalid
+        date (a model without a clock reports year 0)."""
         pkts = self.query(CMD_SESSION_TIME, {PKT_SESSION_DATE, PKT_SESSION_TIME},
                           a2=index, count=2)
         d = t = None
@@ -272,49 +264,48 @@ class CMS50F:
                 d = (f[3] * 100 + f[4], f[5], f[6])
             else:
                 t = (f[3], f[4], f[5])
-        if d and t:
-            try:
-                return datetime(*d, *t)
-            except ValueError:
-                return None
-        return None
+        if d is None or t is None:
+            raise OximeterError(f"No start time reply for session {index + 1}. Try again.")
+        try:
+            return datetime(*d, *t)
+        except ValueError:
+            return None
 
-    def session_raw_duration(self, index: int) -> int:
+    def session_duration(self, index: int) -> int:
+        """Length in seconds. The oximeter reports it in half seconds."""
         p = self.query(CMD_SESSION_DURATION, {PKT_SESSION_DURATION}, a2=index)
         if not p:
-            raise OximeterError(f"No duration reply for session {index}")
+            raise OximeterError(f"No duration reply for session {index + 1}. Try again.")
         f = p[0].full
-        return f[3] | (f[4] << 8) | (f[5] << 16)
+        return (f[3] | (f[4] << 8) | (f[5] << 16)) // 2
 
     def sessions(self) -> list[DeviceSession]:
         self.model()
-        out = []
-        for i in range(self.session_count()):
-            raw = self.session_raw_duration(i)
-            out.append(DeviceSession(i, self.session_start(i),
-                                     raw // self.duration_divisor, raw))
-        return out
+        return [DeviceSession(i, self.session_start(i), self.session_duration(i))
+                for i in range(self.session_count())]
 
-    def download(self, index: int,
-                 progress: Optional[Callable[[int, int], None]] = None,
-                 expected: int = 0) -> list[tuple[int, int]]:
+    def download(self, session: DeviceSession,
+                 progress: Optional[Callable[[int, int], None]] = None) -> list[tuple[int, int]]:
         """Download one stored session as a list of (spo2, pulse), 1 per second.
 
-        Invalid seconds (finger out) are stored as (0, 0).
+        Seconds without a reading become (0, 0). Raises OximeterError unless
+        exactly the reported number of seconds arrives: a lost packet would
+        shift every later reading in time.
         """
+        expected = session.duration_s
         self.hello()
         self.pending.clear()
-        self.send(CMD_SESSION_DATA, 0, index)
+        self.send(CMD_SESSION_DATA, 0, session.index)
         samples: list[tuple[int, int]] = []
         assert self.ser is not None
-        # Wait up to 5 s for the first data, then stop after 2 s of silence.
+        # Wait up to 5 s for the first data, then stop after SILENCE_S of silence.
         deadline = time.monotonic() + 5.0
         last_data = None
         while True:
             now = time.monotonic()
             if last_data is None and now > deadline:
                 raise OximeterError("Oximeter never started sending session data")
-            if last_data is not None and now - last_data > 2.0:
+            if last_data is not None and now - last_data > SILENCE_S:
                 break
             chunk = self.ser.read(4096)
             if not chunk:
@@ -322,25 +313,24 @@ class CMS50F:
             before = len(samples)
             for p in self.reader.feed(chunk):
                 f = p.full
-                if p.type == PKT_DATA_CMS50F:
+                if p.type == PKT_SESSION_DATA:
                     for k in (1, 3, 5):
                         spo2, pulse = f[k], f[k + 1]
                         ok = pulse != 0xFF and 0 < spo2 <= 100 and pulse > 0
                         samples.append((spo2, pulse) if ok else (INVALID, INVALID))
-                elif p.type == PKT_DATA_CMS50I:
-                    spo2, pulse = f[1] & 0x7F, f[2]
-                    ok = 0 < spo2 <= 100 and pulse > 0
-                    samples.append((spo2, pulse) if ok else (INVALID, INVALID))
             if len(samples) != before:
                 last_data = time.monotonic()
                 if progress:
                     progress(len(samples), expected)
-        if expected and 0 < len(samples) - expected < 3:
+        if 0 < len(samples) - expected < 3:
             samples = samples[:expected]  # final packet is padded to 3 samples
+        if len(samples) != expected:
+            raise OximeterError(f"Incomplete transfer: got {len(samples)} of {expected} seconds. "
+                                "Nothing was saved; try again.")
         return samples
 
-    def sync_clock(self, now: Optional[datetime] = None) -> None:
-        now = now or datetime.now()
+    def sync_clock(self, now: datetime) -> None:
+        self.model()   # raises if the oximeter isn't answering
         wd = now.isoweekday() % 7
         self.send(CMD_SET_DATE, extra=bytes([now.year // 100, now.year % 100,
                                              now.month, now.day, wd]))

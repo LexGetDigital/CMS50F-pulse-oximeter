@@ -65,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.sessions:
                 idx = [n - 1 for n in args.sessions]
             else:
-                idx = [s.index for s in info.sessions if service.is_new(info, s, lib)]
+                idx = [s.index for s in info.sessions if service.status(info, s, lib) == "new"]
             if not idx:
                 print("Nothing new to download.")
                 return 0
@@ -96,12 +96,13 @@ def main(argv: list[str] | None = None) -> int:
                 print(analysis.export_summary_csv(sessions, args.out / "sessions_summary.csv"))
         elif args.cmd == "delete":
             for i in args.ids:
+                lib.get(i)   # raises if there's no such session
                 lib.delete(i)
                 print(f"deleted {i}")
         elif args.cmd == "sync-clock":
-            print(f"Oximeter clock set to {service.sync_clock(args.port):%Y-%m-%d %H:%M:%S}")
-    except OximeterError as e:
-        print(f"error: {e}", file=sys.stderr)
+            print(f"Sent {service.sync_clock(args.port):%Y-%m-%d %H:%M:%S}. Check the oximeter's clock.")
+    except (OximeterError, KeyError) as e:   # KeyError: no session with that id
+        print(f"error: {e.args[0]}", file=sys.stderr)
         return 1
     finally:
         lib.close()
