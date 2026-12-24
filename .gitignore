@@ -19,7 +19,20 @@ oximetry_*
 *.spo
 *.spo2
 *.spor
+*.edf
+*.xlsx
 exports/
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+client_secret*
+credentials*
+token*.pickle
 
 # SleepyHead reference material (third-party GPLv3 source + local build outputs)
 sleepyhead/
