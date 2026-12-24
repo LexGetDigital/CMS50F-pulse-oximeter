@@ -21,7 +21,7 @@ def documents_dir() -> Path:
             p = os.path.expandvars(winreg.QueryValueEx(k, "Personal")[0])
             if os.path.isdir(p):
                 return Path(p)
-    except OSError:
+    except (ImportError, OSError):
         pass
     return Path.home() / "Documents"
 
