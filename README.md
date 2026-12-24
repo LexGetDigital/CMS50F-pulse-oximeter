@@ -9,6 +9,8 @@ averages, and similar measures.
 The app is **CMS50 Manager**, in [`cms50-manager/`](cms50-manager/README.md).
 It runs on Windows and Linux and needs Python 3.10 or newer.
 
+![CMS50 Manager showing a synthetic overnight SpO2 and pulse recording](docs/screenshot.png)
+
 ## Supported devices
 
 **Verified only on a Contec CMS50F** (wrist model, CP210x USB cable,
@@ -60,3 +62,7 @@ The protocol was worked out from [SleepyHead](https://gitlab.com/sleepyhead/slee
 and its successor [OSCAR](https://gitlab.com/CrimsonNape/OSCAR-code). No code was copied from them.
 
 > The statistics are for sharing with a clinician. They are not a diagnosis.
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).

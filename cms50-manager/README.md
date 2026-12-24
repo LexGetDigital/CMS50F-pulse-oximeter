@@ -4,6 +4,8 @@ A small downloader and library for Contec CMS50F pulse oximeters. It is a
 lightweight replacement for SleepyHead's oximetry import: no CPAP features,
 no profiles, just your recordings.
 
+![CMS50 Manager showing a synthetic overnight SpO2 and pulse recording](../docs/screenshot.png)
+
 ## Supported devices
 
 "CMS50" covers many devices: Contec sells several generations, and they are
