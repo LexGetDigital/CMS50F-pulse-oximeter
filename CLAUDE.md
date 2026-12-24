@@ -69,6 +69,7 @@ cms50-manager/
   tests/test_analysis.py     statistics on synthetic traces
   tests/test_report.py       the clinician report, word for word
   tests/test_gui.py          the window on a synthetic library, off screen
+position-logger-android/    Android app: logs chest position at 1 Hz (no Gradle; see its README)
 tools/privacy_check.py      commit hook: blocks data files and real-data references
 docs/                       design notes (google-health-sleep.md: planned Fitbit sleep import)
 ```
