@@ -7,12 +7,12 @@ a clear summary. The summary covers time below 90% and 80%, dips,
 averages, and similar measures.
 
 The app is **CMS50 Manager**, in [`cms50-manager/`](cms50-manager/README.md).
-It runs on Windows and needs Python 3.10 or newer.
+It runs on Windows and Linux and needs Python 3.10 or newer.
 
 ## Supported devices
 
 **Verified only on a Contec CMS50F** (wrist model, CP210x USB cable,
-Windows 11). Other CMS50 variants use different protocols, so they are
+Windows 11 and Linux). Other CMS50 variants use different protocols, so they are
 untested or unsupported. See the table in
 [`cms50-manager/README.md`](cms50-manager/README.md#supported-devices).
 
@@ -27,7 +27,7 @@ untested or unsupported. See the table in
 
 Things learned about the device:
 
-* **COM3 shows in Device Manager whenever the cable is plugged in**, even if
+* **COM3 (or `/dev/ttyUSB0` on Linux) appears whenever the cable is plugged in**, even if
   the oximeter is off. The USB chip is powered by the cable. The oximeter only
   answers while it's switched on.
 * **Sessions survive power-off and downloading.** They stay on the device until

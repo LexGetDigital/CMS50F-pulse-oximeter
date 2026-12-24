@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import queue
 import sqlite3
+import subprocess
+import sys
 import threading
 import tkinter as tk
 import traceback
@@ -33,6 +35,15 @@ SEL_EDGE = "#1d4ed8"
 SMALL = ("Segoe UI", 8)
 
 
+def _open_folder(path: Path) -> None:
+    if hasattr(os, "startfile"):
+        os.startfile(path)
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(path)])
+    else:
+        subprocess.Popen(["xdg-open", str(path)])
+
+
 class Chart(tk.Canvas):
     """SpO2 and pulse over time, min/max-binned to the pixel width.
 
@@ -59,6 +70,8 @@ class Chart(tk.Canvas):
         self.bind("<Motion>", self._hover)
         self.bind("<Leave>", lambda e: self.delete("hover"))
         self.bind("<MouseWheel>", self._wheel)
+        self.bind("<Button-4>", self._wheel)
+        self.bind("<Button-5>", self._wheel)
         # left-drag selects a time range to zoom into; right-drag or
         # Shift+left-drag pans; a plain click selects the dip under the pointer
         self.bind("<ButtonPress-1>", lambda e: self._press(e, "pan" if e.state & 0x1 else "zoom"))
@@ -297,7 +310,8 @@ class Chart(tk.Canvas):
         top, _ = self._panels()
         if not (top[0] <= e.x <= top[2]):
             return
-        factor = 0.8 if e.delta > 0 else 1.25
+        zoom_in = e.delta > 0 if e.delta else e.num == 4
+        factor = 0.8 if zoom_in else 1.25
         at = self._index_at(e.x)
         a = at - (at - self.v0) * factor
         b = at + (self.v1 - at) * factor
@@ -523,7 +537,7 @@ class App:
                           ("Delete", self.delete)):
             ttk.Button(row, text=text, command=cmd).pack(side="left", padx=(0, 4))
         ttk.Button(row, text="Open data folder",
-                   command=lambda: os.startfile(self.lib.path.parent)).pack(side="right")
+                   command=lambda: _open_folder(self.lib.path.parent)).pack(side="right")
 
     # ---------- background work ----------
     def _callback_error(self, exc, value, tb):

@@ -12,7 +12,7 @@ also rebadged under other brand names. They don't all use the same protocol.
 
 | Device | Status |
 |---|---|
-| **Contec CMS50F** (wrist), reports model `CMS50F`, USB cable with Silicon Labs CP210x (VID `10C4`, PID `EA60`), Windows 11 | ✅ **Verified**: device info, session list, and download of stored sessions (1 sample/s). |
+| **Contec CMS50F** (wrist), reports model `CMS50F`, USB cable with Silicon Labs CP210x (VID `10C4`, PID `EA60`), Windows 11 & Linux | ✅ **Verified**: device info, session list, and download of stored sessions (1 sample/s). |
 | Other devices using the same command protocol (SleepyHead lists "CMS50F v3.7+, Pulox PO-400/500") | ⚠️ **Untested.** May work if the model sends recordings in the CMS50F format. The app shows a warning for any model other than `CMS50F`. |
 | CMS50H / CMS50I | ❌ **Not supported.** They answer the same commands but send recordings in a different format. |
 | Older devices with the 19200-baud streaming protocol (SleepyHead lists "CMS50D+ / CMS50E / older CMS50F, Pulox PO-200/300") | ❌ **Not supported.** They won't answer and will look like an oximeter that's switched off. |
@@ -25,8 +25,29 @@ prints.
 
 ## Run it
 
-Double-click **`CMS50 Manager.cmd`**. On first run it creates a local Python
+**Windows:** Double-click **`CMS50 Manager.cmd`**. On first run it creates a local Python
 environment and installs `pyserial`, which is its only dependency.
+
+**Linux:** The kernel's built-in `cp210x` driver handles the Silicon Labs USB-to-UART
+bridge (`10c4:ea60`) automatically and exposes it as `/dev/ttyUSB0` — no extra driver
+install is needed.
+
+1. Grant serial-port access to your user (either add yourself to the `dialout` group and
+   re-login, or install a scoped udev rule for `10c4:ea60`):
+   ```bash
+   echo 'SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", MODE="0660", GROUP="plugdev", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/99-cms50f.rules
+   sudo udevadm control --reload-rules && sudo udevadm trigger -s tty
+   ```
+2. Install Tk if you want the desktop GUI (`sudo apt install python3-tk` on Debian/Ubuntu).
+3. Create a virtual environment and launch:
+   ```bash
+   cd cms50-manager
+   python3 -m venv .venv
+   .venv/bin/pip install -r requirements.txt
+   .venv/bin/python -m cms50mgr
+   ```
+
+Once the window is open:
 
 1. Switch the oximeter on, so the screen is lit, and plug it in.
 2. Click **Read oximeter** to list the sessions stored on the device.
@@ -88,7 +109,7 @@ session and 1 Hz SpO₂/pulse samples. To use a different file, pass
 .venv\Scripts\python -m cms50mgr sync-clock     set the oximeter's clock to this PC
 ```
 
-Add `-v` to print the raw serial traffic, and `--port COM3` to skip auto-detection.
+Add `-v` to print the raw serial traffic, and `--port COM3` (or `--port /dev/ttyUSB0` on Linux) to skip auto-detection. On Linux, replace `.venv\Scripts\python` with `.venv/bin/python`.
 
 ## Notes
 
