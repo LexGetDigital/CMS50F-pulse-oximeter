@@ -1,22 +1,28 @@
 """The window on a synthetic library, off screen. Skipped without a display."""
 
+import os
+import stat
 import tempfile
+import threading
+import time
 import tkinter as tk
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from cms50mgr import gui
+from cms50mgr import copilot, gui
+from cms50mgr.copilot_panel import DISCLAIMER, parse_markdown
 from cms50mgr.store import Library
 
+from test_copilot import NO_KEYS, FakeServer, calls, says
 from test_positions import load_like_oscar, write as write_positions
 
 DIP = [94, 92, 90, 88, 87] + [86] * 20 + [88, 91, 94]
 O2 = ([96] * 600 + DIP) * 4 + [96] * 600 + [0] * 30 + [96] * 600
 
 
-class Window(unittest.TestCase):
+class WindowCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         tmp = tempfile.TemporaryDirectory()
@@ -59,6 +65,8 @@ class Window(unittest.TestCase):
         c.event_generate(f"<ButtonRelease-{button}>", x=x if to is None else to, y=60)
         self.root.update()
 
+
+class Window(WindowCase):
     def test_step_through_dips(self):
         self.assertEqual(len(self.chart.dips), 4)
         for direction, expected in ((1, 0), (1, 1), (-1, 0), (-1, 3)):
@@ -202,6 +210,25 @@ class Window(unittest.TestCase):
         self.assertEqual((len(loaded), dropped), (len(O2) - 100, 0))
         self.assertIn(str(out), self.app.status_var.get())
 
+    def test_jump_marks_a_second_and_selects_its_dip(self):
+        c = self.chart
+        c.jump_to(615)
+        self.assertEqual((c.v0, c.v1, c.marked, c.selected), (315, 915, 615, 0))
+        line = next(i for i in c.find_withtag("mark") if c.type(i) == "line")
+        self.assertAlmostEqual(c.coords(line)[0], c._x(615.5), places=3)
+        self.assertIn("23:10:15", [c.itemcget(i, "text") for i in c.find_withtag("mark") if c.type(i) == "text"])
+        c.jump_to(5)                                    # at the start: same width, off center
+        self.assertEqual((c.v0, c.v1, c.selected), (0, 600, None))
+        self.assertIn("23:00:05: SpO₂ 96%, pulse 60, not in a dip", self.app.dip_var.get())
+        gap = O2.index(0)
+        c.jump_to(gap)
+        self.assertIn("no reading", self.app.dip_var.get())
+        c.jump_to(len(O2))                              # outside: ignored
+        self.assertEqual(c.marked, gap)
+        self.click(self.x(gap + 100))
+        self.assertIsNone(c.marked)
+        self.assertEqual(c.find_withtag("mark"), ())
+
     def test_button_errors_are_shown(self):
         with mock.patch.object(gui.messagebox, "showerror") as shown, \
                 mock.patch.object(gui.traceback, "print_exception"):
@@ -210,7 +237,248 @@ class Window(unittest.TestCase):
         self.assertIn("ZeroDivisionError", shown.call_args[0][1])
 
 
+class CopilotPanel(WindowCase):
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ, NO_KEYS)
+        env.start()
+        self.addCleanup(env.stop)
+        self.app._load_positions()                      # chart.show in setUp drops them
+        self.panel = self.app.copilot
+        self.addCleanup(self.reset)
+        if not self.panel.shown:
+            self.app.btn_copilot.invoke()
+        self.root.update()
+
+    def reset(self):
+        self.panel.new_chat()
+        self.panel.settings = copilot.Settings()
+        self.panel.path.unlink(missing_ok=True)
+        if self.panel.dialog and self.panel.dialog.win.winfo_exists():
+            self.panel.dialog.close()
+
+    def serve(self, *script, **kw):
+        self.server = FakeServer(self, *script, **kw)
+        self.panel.settings = copilot.Settings(self.server.url, "m")
+        return self.server
+
+    def wait(self, done):
+        end = time.monotonic() + 10
+        while not done():
+            self.assertLess(time.monotonic(), end, "timed out")
+            self.root.update()
+            time.sleep(0.01)
+
+    def answered(self):
+        self.wait(lambda: self.panel.token is None)
+        return self.shown()
+
+    def shown(self):
+        return self.panel.text.get("1.0", "end")
+
+    def say(self, text):
+        self.panel.entry.insert("1.0", text)
+        self.panel.btn_send.invoke()
+
+    def link_texts(self):
+        t = self.panel.text
+        r = [str(i) for i in t.tag_ranges("time")]
+        return [t.get(a, b) for a, b in zip(r[::2], r[1::2])]
+
+    def click_link(self, n):
+        t = self.panel.text
+        t.see(f"t{n}.first")
+        self.root.update()
+        x, y, w, h = t.bbox(f"t{n}.first")
+        for event in ("<Motion>", "<ButtonPress-1>", "<ButtonRelease-1>"):
+            t.event_generate(event, x=x + w // 2, y=y + h // 2)
+        self.root.update()
+
+    def test_toggle(self):
+        self.assertTrue(self.panel.frame.winfo_ismapped())
+        self.assertIn(str(self.panel.frame), self.app.body.panes())
+        self.chart.jump_to(615)
+        self.app.btn_copilot.invoke()
+        self.root.update()
+        self.assertFalse(self.panel.frame.winfo_ismapped())
+        self.assertEqual(len(self.app.body.panes()), 1)
+        self.app.btn_copilot.invoke()
+        self.root.update()
+        self.assertTrue(self.panel.frame.winfo_ismapped())
+        self.assertEqual((self.chart.v0, self.chart.marked), (315, 615))       # the chart keeps its view
+
+    def test_disclaimer_is_visible(self):
+        def labels(w):
+            return ([w] if isinstance(w, tk.Label) else []) + [x for c in w.winfo_children() for x in labels(c)]
+        label, = [w for w in labels(self.panel.frame) if w["text"] == DISCLAIMER]
+        self.assertIn("Not a diagnosis", DISCLAIMER)
+        self.assertTrue(label.winfo_ismapped())
+        self.assertLessEqual(label.winfo_reqwidth(), label.winfo_width())      # on one line, not cut off
+
+    def test_times_in_an_answer_jump_to_the_chart(self):
+        self.serve(calls(("get_desat_events", {"session_id": 2})),
+                   says("## Dip\n- **23:10:15** lowest, for 0:00:20\n- at 2025-01-01T23:20:00\n- not at 12:00:00"))
+        self.say("Where is it?")
+        text = self.answered()
+        self.assertIn("Where is it?", text)
+        self.assertIn("Looked up: get_desat_events", text)
+        self.assertNotIn("**", text)
+        self.assertEqual(self.link_texts(), ["23:10:15", "2025-01-01T23:20:00"])
+        self.click_link(0)
+        c = self.chart
+        self.assertEqual((c.v0, c.v1, c.marked, c.selected), (315, 915, 615, 0))
+        newest = c.session.id
+        self.click_link(1)                              # the full date of the other session
+        self.assertNotEqual(c.session.id, newest)
+        self.assertEqual((c.v0, c.v1, c.marked), (900, 1500, 1200))
+        self.assertEqual(self.app.lib_tree.selection(), (str(c.session.id),))
+        self.click_link(0)                              # back to the session the question was about
+        self.assertEqual((c.session.id, c.marked), (newest, 615))
+
+    def test_link_to_a_deleted_session(self):
+        self.app.jump_to(99, 5)
+        self.assertIn("no longer in the library", self.app.status_var.get())
+        self.assertIsNone(self.chart.marked)
+
+    def test_quick_actions_use_the_session_and_the_zoom(self):
+        self.assertEqual(list(self.panel.quick), ["Analyze worst dip", "Back vs Side comparison",
+                                                  "Summarize visible window", "Draft doctor brief"])
+        sid = self.chart.session.id
+        for zoom, words in ((None, "the whole session"), ((500, 1300), "start_s 500, end_s 1300")):
+            for name, button in self.panel.quick.items():
+                self.serve(says("ok"))
+                if zoom:
+                    self.chart._set_view(*zoom)
+                button.invoke()
+                self.answered()
+                question = self.server.chats[0]["messages"][-1]["content"]
+                self.assertIn(f"session_id {sid},", question)
+                self.assertIn(words, question)
+                self.assertIn(name, self.shown())
+
+    def test_quick_action_with_nothing_to_ask(self):
+        self.serve(says("ok"))
+        self.chart._set_view(0, 500)
+        self.panel.quick["Analyze worst dip"].invoke()
+        self.assertIn("No dips of 3 or more points", self.shown())
+        self.app.lib_tree.selection_set(min(self.app.sessions, key=lambda i: self.app.sessions[i].start))
+        self.root.update()
+        self.panel.quick["Back vs Side comparison"].invoke()
+        self.assertIn("No sleep-position recording is paired", self.shown())
+        self.assertEqual(self.server.requests, [])
+
+    def test_follow_up_questions_carry_the_conversation(self):
+        self.serve(says("First answer."), says("Second answer."))
+        self.say("First?")
+        self.answered()
+        self.say("Second?")
+        self.answered()
+        sent = self.server.chats[1]["messages"]
+        self.assertEqual([m["role"] for m in sent], ["system", "user", "assistant", "user"])
+        self.assertEqual(sent[2]["content"], "First answer.")
+        self.panel.btn_copy.invoke()
+        self.assertEqual(self.root.clipboard_get(), "Second answer.")
+        self.panel.btn_clear.invoke()
+        self.assertEqual((self.panel.history, self.link_texts()), ([], []))
+        self.assertNotIn("Second", self.shown())
+
+    def test_window_stays_alive_while_waiting_and_cancel_works(self):
+        arrived, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        self.serve(lambda body: (arrived.set(), release.wait(20)) and says("late"))
+        self.say("Slow?")
+        self.wait(arrived.is_set)
+        self.assertIn("Thinking…", self.panel.status_var.get())
+        self.assertEqual(self.panel.btn_send["text"], "Cancel")
+        self.assertEqual({str(b["state"]) for b in self.panel.quick.values()}, {"disabled"})
+        self.chart.step_dip(1)                          # the rest of the window still works
+        self.assertEqual(self.chart.selected, 0)
+        self.panel.btn_send.invoke()
+        self.assertIsNone(self.panel.token)
+        self.assertEqual((self.panel.btn_send["text"], self.panel.status_var.get()), ("Send", ""))
+        release.set()
+        for _ in range(20):
+            self.root.update()
+            time.sleep(0.01)
+        self.assertIn("Cancelled.", self.shown())
+        self.assertNotIn("late", self.shown())
+        self.assertEqual(self.panel.history, [])
+
+    def test_activity_names_the_lookup(self):
+        seen = []
+        self.serve(calls(("get_desat_events", {"session_id": 1})), says("ok"))
+        trace = self.panel.status_var.trace_add("write", lambda *a: seen.append(self.panel._step))
+        self.addCleanup(self.panel.status_var.trace_remove, "write", trace)
+        self.say("Dips?")
+        token = self.panel.token
+        self.panel._on_step(token, "get_desat_events")
+        self.assertEqual(self.panel._step, "Looking up dips")
+        self.panel._on_step(copilot.Token(), "slice_waveform")       # of an earlier question
+        self.assertEqual(self.panel._step, "Looking up dips")
+        self.answered()
+        self.assertTrue(seen)
+
+    def test_errors_are_shown_in_the_panel(self):
+        self.serve((401, {"error": {"message": "API key required"}}))
+        with mock.patch.object(gui.messagebox, "showerror") as box:
+            self.say("Hello?")
+            self.assertIn("needs an API key", self.answered())
+        box.assert_not_called()
+        self.assertEqual(self.panel.history, [])
+        self.assertTrue(self.panel.text.tag_ranges("error"))
+
+    # ----- settings -----
+    def test_settings_are_tested_saved_and_loaded(self):
+        server = self.serve(says("ok"), models=("b", "a"))
+        self.panel.btn_settings.invoke()
+        d = self.panel.dialog
+        self.assertEqual(d.key_box["show"], "•")
+        d.url_var.set(server.url + "/")
+        d.model_var.set("")
+        d.key_var.set("secret")
+        d.btn_test.invoke()
+        self.wait(lambda: str(d.btn_test["state"]) == "normal")
+        self.assertIn("lists 2 models. Choose one", d.result_var.get())
+        self.assertEqual(tuple(d.model_box["values"]), ("a", "b"))
+        self.assertEqual(server.requests[0][1]["Authorization"], "Bearer secret")
+        self.assertFalse(self.panel.path.exists())      # testing doesn't save
+        d.model_var.set("a")
+        d.btn_save.invoke()
+        self.assertFalse(d.win.winfo_exists())
+        self.assertEqual(self.panel.path, self.dir / "copilot.json")
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(self.panel.path.stat().st_mode), 0o600)
+        expected = copilot.Settings(server.url, "a", "secret")
+        self.assertEqual((self.panel.settings, copilot.load_settings(self.panel.path)), (expected, expected))
+        self.assertIn("a, 127.0.0.1", self.panel.server_var.get())
+        self.assertNotIn("secret", self.panel.server_var.get())
+
+    def test_settings_problems_are_shown_in_the_dialog(self):
+        self.panel.open_settings()
+        d = self.panel.dialog
+        d.url_var.set("nonsense")
+        for button in (d.btn_test, d.btn_save):
+            d.result_var.set("")
+            button.invoke()
+            self.assertIn("must look like", d.result_var.get())
+        self.assertFalse(self.panel.path.exists())
+        d.url_var.set(self.serve(says("ok")).url)
+        d.model_var.set("other")
+        d.btn_test.invoke()
+        self.wait(lambda: str(d.btn_test["state"]) == "normal")
+        self.assertIn("other isn't one of them", d.result_var.get())
+
+    def test_an_internet_address_is_pointed_out(self):
+        self.panel.apply_settings(copilot.Settings("https://openrouter.ai/api/v1", "m"))
+        self.assertIn("sent over the internet", self.panel.server_var.get())
+
+
 class Text(unittest.TestCase):
+    def test_markdown(self):
+        self.assertEqual(parse_markdown("# Head\n\n\nA **b** `c`\n- x\n  2. y\n---\n2 ** 3"), [
+            ("heading", "Head", []), ("gap", "", []), ("body", "A b c", [(2, 3, "bold"), (4, 5, "code")]),
+            ("bullet", "•\tx", []), ("bullet2", "2.\ty", []), ("body", "2 ** 3", [])])
+
     def test_stats_line_points_out_an_early_end(self):
         def text(o2):
             s = gui.Session(1, "d", "CMS50F", datetime(2025, 1, 1, 23), [(o, 60 if o else 0) for o in o2])

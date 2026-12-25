@@ -114,6 +114,41 @@ by its first second: after changing only the flip it skips the file as already
 imported, and after changing the shift it adds a second copy. Remove the earlier
 import first.
 
+### Copilot
+
+**Copilot ▸** opens a side panel where you can ask a language model about your
+recordings. It works with any OpenAI-compatible server that supports **tool calling**.
+The default address is a server on your own computer, `http://localhost:1234/v1` (LM
+Studio). Others are Ollama (`http://localhost:11434/v1`), a server on your network such
+as `http://server.local:8000/v1`, OpenRouter (`https://openrouter.ai/api/v1`) and OpenAI
+(`https://api.openai.com/v1`).
+
+1. Click **Copilot Settings…**, enter the address, and an API key if the server needs one.
+2. Click **Test Connection / Fetch Models**, choose a model, and **Save**. This checks the
+   address and lists the models. It doesn't check that the model supports tool calling, and
+   some servers list models without checking the key.
+3. Ask a question, or use a button: **Analyze worst dip**, **Back vs Side comparison**,
+   **Summarize visible window** or **Draft doctor brief**. The buttons use the session on the
+   chart and, if you zoomed in, the visible stretch. The brief covers every session selected
+   in the library.
+
+* **Times in the answers are links.** Click one to see the 5 minutes on either side of it on
+  the chart, with that second marked. A time outside the recording isn't a link.
+* The model looks things up with the [read-only tools](#ai-assistants-and-scripts), in at
+  most 6 rounds per question. Below each answer you see which tools it used. An answer
+  without any lookup carries a warning.
+* **Cancel** closes the connection to the server. The rest of the window keeps working while
+  the model thinks.
+* **Privacy:** the server receives what the model looks up, including session names and notes.
+  With a model on your own computer nothing leaves it. The panel shows where the server is and
+  warns if it's on the internet.
+* **The answers can be wrong.** Check figures against the chart. The Copilot is meant for
+  exploring your data and preparing a doctor's visit, not for a diagnosis or treatment.
+* The settings are in `copilot.json` next to `library.db`, with the API key in plain text. On
+  Linux and macOS only you can read the file. To keep the key out of it, leave the field empty
+  and set `CMS50_COPILOT_API_KEY` or `OMLX_API_KEY` in the environment. That key is then sent
+  to whichever server you entered. Conversations aren't saved.
+
 ## Where the data goes
 
 `Documents\CMS50 Manager\library.db` holds a SQLite database with one row per
