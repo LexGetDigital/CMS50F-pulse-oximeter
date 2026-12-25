@@ -5,6 +5,7 @@ import csv
 import io
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
@@ -232,6 +233,19 @@ class OximeterClock(SimulatedDevice):
         self.assertEqual([b & 0x7F for b in date[3:7]], [t.year // 100, t.year % 100, t.month, t.day])
         self.assertEqual([b & 0x7F for b in time[3:6]], [t.hour, t.minute, t.second])
         self.assertEqual(service.clock_status(service.read_device("COMX"), self.lib).alert, "")
+
+    def test_only_the_expected_oximeter_is_written_to(self):
+        sent = []
+        write = self.fake.write
+        self.fake.write = lambda pkt: (sent.append(pkt[2]), write(pkt))
+        info = service.read_device("COMX")
+        for other in (replace(info, device_id="other"), replace(info, sessions=info.sessions[:1])):
+            with self.assertRaises(service.OximeterChanged):
+                service.sync_clock("COMX", self.lib, other)
+        self.assertFalse({protocol.CMD_SET_DATE, protocol.CMD_SET_TIME} & set(sent))
+        self.assertIsNone(self.lib.clock_set(self.key))
+        service.sync_clock("COMX", self.lib, info)
+        self.assertLess({protocol.CMD_SET_DATE, protocol.CMD_SET_TIME}, set(sent))
 
     def test_a_failed_sync_is_not_remembered(self):
         self.fake.silent = True

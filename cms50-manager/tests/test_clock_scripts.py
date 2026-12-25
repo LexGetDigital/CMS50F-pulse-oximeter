@@ -44,7 +44,7 @@ class ClockScripts(unittest.TestCase):
         adb.write_text(ADB)
         adb.chmod(0o755)
 
-    def run_script(self, name, *args, drift=0, age_h=1, uptime_h=100, no_status=False):
+    def run_script(self, name, *args, drift=0, age_h=1, age_ms=None, uptime_h=100, no_status=False):
         """Run a script; returns its output, then its warnings. Fails if the script does."""
         now = int(subprocess.run(["date", "+%s%3N"], check=True, capture_output=True, text=True).stdout)
         calls = self.dir / "calls"
@@ -52,7 +52,8 @@ class ClockScripts(unittest.TestCase):
         r = subprocess.run(["bash", str(SCRIPTS / name), *args], capture_output=True, text=True, env={
             **os.environ, "PATH": f"{self.dir / 'bin'}:{os.environ['PATH']}", "CALLS": str(calls),
             "BOOT_MS": str(now - uptime_h * 3_600_000), "DRIFT_MS": str(drift),
-            "AGE_MS": "" if age_h is None else str(age_h * 3_600_000), "NO_STATUS": "1" if no_status else ""})
+            "AGE_MS": str(age_ms) if age_ms is not None else "" if age_h is None else str(age_h * 3_600_000),
+            "NO_STATUS": "1" if no_status else ""})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.calls = calls.read_text().splitlines()
         return r.stdout, r.stderr
@@ -119,6 +120,12 @@ class ClockScripts(unittest.TestCase):
         _, err = self.pull(age_h=30)
         self.assertIn("last clock sync is 30 h old", err)
         self.assertNotIn("drifted", err)
+
+    def test_stale_from_exactly_24_hours(self):
+        self.assertEqual(self.pull(age_ms=86_399_999)[1], "")
+        self.assertEqual(self.pull(age_ms=86_399_000)[1], "")
+        self.assertIn("last clock sync is 24 h old", self.pull(age_ms=86_400_000)[1])
+        self.assertIn("up to 24 h old", self.pull(age_h=None, uptime_h=24)[1])
 
     def test_pull_from_an_app_that_does_not_report_the_age(self):
         out, err = self.pull(age_h=None, uptime_h=50)

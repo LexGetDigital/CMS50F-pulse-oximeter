@@ -529,6 +529,8 @@ class App:
         self.root = root
         self.lib = Library(library_path)
         self.info: Optional[service.DeviceInfo] = None
+        self.clock_target: Optional[service.DeviceInfo] = None   # what the clock banner is about
+        self.clock_port: Optional[str] = None                    # the port selected at that time
         self.busy = False
         self.events: "queue.Queue[Callable[[], None]]" = queue.Queue()
         self.sessions: dict[str, Session] = {}
@@ -591,6 +593,8 @@ class App:
         self.port_var = tk.StringVar()
         self.port_box = ttk.Combobox(bar, textvariable=self.port_var, width=34, state="readonly")
         self.port_box.pack(side="left", padx=(4, 2))
+        # Not <<ComboboxSelected>>: that isn't sent when refresh_ports changes the selection.
+        self.port_var.trace_add("write", lambda *_: self._on_port_change())
         ttk.Button(bar, text="↻", width=3, command=self.refresh_ports).pack(side="left")
         self.btn_read = ttk.Button(bar, text="Read oximeter", command=self.read_device)
         self.btn_read.pack(side="left", padx=(10, 2))
@@ -617,8 +621,19 @@ class App:
         label.pack(side="left", fill="x", expand=True)
         label.bind("<Configure>", lambda e: label.configure(wraplength=e.width))
 
+    def _on_port_change(self):
+        """A warning about the oximeter on one port must not lead to a write on another. It
+        doesn't come back with the port either, only with the next reading."""
+        if self.clock_target and self._port() != self.clock_port:
+            self._clear_clock_banner()
+
+    def _clear_clock_banner(self):
+        self.clock_target = None
+        self._update_clock_banner()
+
     def _update_clock_banner(self):
-        alert = service.clock_status(self.info, self.lib).alert if self.info else ""
+        info = self.clock_target if self.info else None
+        alert = service.clock_status(info, self.lib).alert if info else ""
         self.clock_var.set(f"⚠ {alert}" if alert else "")
         if alert:
             self.clock_banner.pack(fill="x", padx=8, pady=(0, 6), before=self.body)
@@ -833,6 +848,10 @@ class App:
         self._run("Talking to the oximeter…", lambda: service.read_device(port), done)
 
     def _show_device(self, info: service.DeviceInfo, then=None):
+        if info is not self.info:        # a new reading, not the same one shown again
+            self.clock_port = self._port()
+            # The selection may have changed during the reading. None: found automatically.
+            self.clock_target = info if self.clock_port in (None, info.port) else None
         self.info = info
         name = " ".join(x for x in (info.vendor, info.model) if x)
         text = f"{name}   ID {info.device_id or '?'}   on {info.port}"
@@ -895,17 +914,33 @@ class App:
                 f"Oximeter session #{r.index + 1}: {r.message}" for r in failed))
 
     def sync_clock(self, ask: bool = True):
-        """`ask` is off for the banner's button, which already says why and what it does."""
+        """`ask` is off for the banner's button, which already says why and what it does.
+        That one writes only to the oximeter the banner is about."""
+        expected = None if ask else self.clock_target
+        if not ask and (expected is None or self._port() != self.clock_port):
+            self._clear_clock_banner()
+            self.status_var.set("Clock not set: the port has changed. Read the oximeter again.")
+            return
         if ask and not messagebox.askyesno("Set oximeter clock",
                                    "Set the oximeter's date and time to this computer's clock?\n\n"
                                    "Session start times come from the oximeter clock."):
             return
-        port = self._port()
+        port = expected.port if expected else self._port()
+
+        def work():
+            try:
+                return service.sync_clock(port, self.lib, expected)
+            except service.OximeterChanged as e:
+                return e
 
         def done(t):
+            if isinstance(t, service.OximeterChanged):
+                self._clear_clock_banner()
+                self.status_var.set(f"Clock not set: {t}")
+                return
             self.status_var.set(f"Sent {t:%Y-%m-%d %H:%M:%S}. Check the oximeter's clock.")
             self._update_clock_banner()
-        self._run("Setting clock…", lambda: service.sync_clock(port, self.lib), done)
+        self._run("Setting clock…", work, done)
 
     # ---------- library ----------
     def _analysis(self, s: Session) -> analysis.Analysis:

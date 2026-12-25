@@ -1,7 +1,7 @@
 # Sourced by sync_clock.sh and pull_sessions.sh: ask the logger for its idea of the PC time
 # and compare it with this PC's clock.
 PKG=com.cms50.poslogger
-MAX_AGE_H=24          # an older sync is reported as stale
+MAX_AGE_H=24          # a sync this old or older is stale, like SYNC_MAX_AGE_S in positions.py
 MAX_DRIFT_MS=2000     # more than this is reported as drift
 
 send() {

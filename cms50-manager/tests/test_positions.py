@@ -145,7 +145,7 @@ class PhoneClock(Temp):
         return f"{row(ms + error_ms, 'BACK', ms - self.BOOT if elapsed_ms is None else elapsed_ms)},{age}"
 
     def test_a_recent_sync_is_no_reason_to_warn(self):
-        self.assertEqual(self.warning(self.synced(0, 60), self.synced(1, 24 * 3600)), "")
+        self.assertEqual(self.warning(self.synced(0, 60), self.synced(1, 24 * 3600 - 1)), "")
 
     def test_an_old_sync(self):
         text = self.warning(self.synced(0, 30 * 3600), self.synced(1, 30 * 3600 + 1))
@@ -159,6 +159,12 @@ class PhoneClock(Temp):
         # ... and the recorded age is used if there is one
         self.assertEqual(self.warning(self.synced(0, 60, elapsed_ms=50 * 3_600_000)), "")
 
+    def test_stale_from_exactly_24_hours(self):
+        for age, stale in ((86399, False), (86400, True)):
+            self.assertEqual("last synced 24 h earlier" in self.warning(self.synced(0, age)), stale)
+            old_app = self.warning(row(START_MS, "BACK", age * 1000 + 999), header=HEADER)
+            self.assertEqual("possibly up to 24 h" in old_app, stale)
+
     def test_rows_from_before_the_sync(self):
         text = self.warning(*[f",,1,{i},0,0,9.8,BACK,90," for i in range(3)], self.synced(9, 1))
         self.assertIn("3 rows have no PC time", text)
@@ -168,6 +174,32 @@ class PhoneClock(Temp):
             self.assertIn(words, self.warning(self.synced(0, 60, error), self.synced(10, 70, error),
                                               self.synced(20, 1), self.synced(30, 11)))
         self.assertEqual(self.warning(self.synced(0, 60, 2000), self.synced(20, 1)), "")
+
+    def test_opposite_corrections_do_not_cancel_out(self):
+        for errors, words in (((0, 5000, 0), "5.0 s"), ((0, -5000, 0), "5.0 s"),
+                              ((0, 1000, 6000, 0), "6.0 s ahead")):
+            with self.subTest(errors):
+                text = self.warning(*[self.synced(10 * i, 1, e) for i, e in enumerate(errors)])
+                self.assertIn(f"a sync during the recording found the clock {words}", text)
+                self.assertNotIn("several syncs", text)
+
+    def test_small_corrections_add_up(self):
+        text = self.warning(*[self.synced(10 * i, 1, e) for i, e in enumerate((0, 1500, 3000, 1500, 0))])
+        self.assertIn("several syncs during the recording moved the clock over a range of 3.0 s", text)
+        self.assertNotIn("found the clock", text)
+        self.assertEqual(self.warning(*[self.synced(10 * i, 1, e) for i, e in enumerate((0, 1000, 2000, 0))]), "")
+
+    def test_clock_columns_out_of_range_are_ignored(self):
+        for bad in ("9" * 320, "9" * 5000, 2**63, -1, "-" + "9" * 320):
+            with self.subTest(str(bad)[:20]):
+                self.assertEqual(self.warning(self.synced(0, 60), self.synced(1, bad, elapsed_ms=bad),
+                                              self.synced(2, 62)), "")
+                rec = positions.read_positions(self.dir / "p.csv")
+                self.assertEqual(([r.posture for r in rec.readings], rec.skipped), (["BACK"] * 3, 0))
+                self.assertEqual((rec.clock.sync_age_s, rec.clock.drift_span_ms), (62, 0))
+        # the largest value that is accepted can be formatted, next to the lowest time
+        self.assertIn("Phone clock", self.warning(self.synced(0, 60), self.synced(
+            1, 2**63 - 1, elapsed_ms=2**63 - 1), row(-2**63, "BACK", 2**63 - 1) + ",1"))
 
     def test_damaged_clock_columns_do_not_cost_the_reading(self):
         self.assertEqual(self.warning(self.synced(0, "?", elapsed_ms="x")), "")

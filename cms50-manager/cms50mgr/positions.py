@@ -34,7 +34,8 @@ MIN_OVERLAP_S = 600            # pair automatically only with at least this much
                                # (or half of a session shorter than twice this)
 SPAN_BYTES = 65536             # read this much of each end of a file to find its time span
 INT64 = range(-2**63, 2**63)   # what array("q") can hold
-SYNC_MAX_AGE_S = 24 * 3600     # mention a phone clock synced longer ago than this
+SYNC_MAX_AGE_S = 24 * 3600     # mention a phone clock synced this long ago or longer, like
+                               # MAX_AGE_H in position-logger-android/clock.sh
 SYNC_DRIFT_MS = 2000           # or found to be off by more than this
 SOMNOPOSE_EPOCH_MS = 978_307_200_000   # 2001-01-01 00:00 UTC
 
@@ -57,7 +58,10 @@ class PhoneClock:
     unsynced: int = 0                  # rows logged before any sync: they have no PC time
     sync_age_s: Optional[int] = None   # longest time since the last sync; None: not in the file
     uptime_s: Optional[int] = None     # a sync doesn't outlast a restart, so it's no older
-    drift_ms: int = 0                  # corrected by syncs during the recording; positive = was ahead
+    # Corrections by syncs during the recording. Opposite ones don't cancel out: the rows
+    # between them were still off.
+    drift_ms: int = 0                  # the largest by a single sync; positive = was ahead
+    drift_span_ms: int = 0             # between the most different clock settings; never negative
 
 
 @dataclass
@@ -93,13 +97,15 @@ def _parse(lines: Iterable[str], header: list[str]) -> tuple[list[Reading], int,
     col = {name: header.index(name) for name in COLUMNS}
 
     def optional(row: list[str], name: str) -> Optional[int]:
+        """A clock column. A damaged value is ignored; the reading in its row is still good."""
         try:
-            return int(row[header.index(name)])
+            value = int(row[header.index(name)])
         except ValueError:           # no such column, or not a number
             return None
+        return value if value >= 0 and value in INT64 else None
 
     out, skipped, clock = [], 0, PhoneClock()
-    first_boot_ms = None             # PC time at which the phone started, by the first sync seen
+    boot_ms = low = high = None      # PC time at which the phone started: last, lowest, highest
     for row in csv.reader(line.replace("\0", "") for line in lines):
         if not row:
             continue
@@ -127,9 +133,12 @@ def _parse(lines: Iterable[str], header: list[str]) -> tuple[list[Reading], int,
         if elapsed is not None:
             clock.uptime_s = max(elapsed // 1000, clock.uptime_s or 0)
             # Constant until the next sync, which changes it by the drift since the last one.
-            if first_boot_ms is None:
-                first_boot_ms = ms - elapsed
-            clock.drift_ms = first_boot_ms - (ms - elapsed)
+            previous, boot_ms = boot_ms, ms - elapsed
+            if previous is None:
+                low = high = previous = boot_ms
+            clock.drift_ms = max(clock.drift_ms, previous - boot_ms, key=abs)
+            low, high = min(low, boot_ms), max(high, boot_ms)
+            clock.drift_span_ms = high - low
     return out, skipped, clock
 
 
@@ -181,10 +190,13 @@ def clock_warning(rec: Recording) -> str:
     if abs(c.drift_ms) > SYNC_DRIFT_MS:
         found.append(f"a sync during the recording found the clock {abs(c.drift_ms) / 1000:.1f} s "
                      f"{'ahead' if c.drift_ms > 0 else 'behind'}; earlier positions aren't corrected")
+    if c.drift_span_ms > max(SYNC_DRIFT_MS, abs(c.drift_ms)):      # more than any single sync
+        found.append(f"several syncs during the recording moved the clock over a range of "
+                     f"{c.drift_span_ms / 1000:.1f} s; earlier positions aren't corrected")
     if c.sync_age_s is not None:
-        if c.sync_age_s > SYNC_MAX_AGE_S:
+        if c.sync_age_s >= SYNC_MAX_AGE_S:
             found.append(f"last synced {c.sync_age_s // 3600} h earlier")
-    elif c.uptime_s is not None and c.uptime_s > SYNC_MAX_AGE_S:
+    elif c.uptime_s is not None and c.uptime_s >= SYNC_MAX_AGE_S:
         found.append(f"last synced possibly up to {c.uptime_s // 3600} h earlier; the file doesn't say")
     if not found:
         return ""
