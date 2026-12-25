@@ -2,6 +2,9 @@
 
 import math
 import os
+import shutil
+import stat
+import subprocess
 import tempfile
 import time
 import unittest
@@ -69,6 +72,18 @@ class Temp(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
 
+    def timezone(self, name):
+        old = os.environ.get("TZ")
+
+        def restore():
+            os.environ.pop("TZ", None)
+            if old is not None:
+                os.environ["TZ"] = old
+            time.tzset()
+        self.addCleanup(restore)
+        os.environ["TZ"] = name
+        time.tzset()
+
 
 class Reading(Temp):
     def test_reads_rows_and_keeps_missing_readings_missing(self):
@@ -114,6 +129,19 @@ class Pairing(Temp):
         self.assertEqual(positions.find_match(s, self.dir), most)
         self.assertEqual(positions.overlap_s(s, *positions.read_span(most)), 3600)
 
+    def test_readings_count_not_the_time_they_span(self):
+        s = session([96] * 7200)
+        sparse = self.dir / "a.csv"
+        sparse.write_text("\n".join([HEADER, row(START_MS, "BACK"), row(START_MS + 7_199_000, "BACK")]) + "\n")
+        blank = write(self.dir / "b.csv", ["LEFT"] + [""] * 7198 + ["LEFT"])
+        self.assertIsNone(positions.find_match(s, self.dir))           # 2 readings are no match
+        dense = write(self.dir / "c.csv", ["BACK"] * 7199)
+        cache = {}
+        for _ in range(2):
+            self.assertEqual(positions.find_match(s, self.dir, spans=cache), dense)
+        self.assertEqual([positions.covered_s(s, positions.read_positions(p))
+                          for p in (sparse, blank, dense)], [2, 2, 7199])
+
     def test_a_brief_or_no_overlap_is_no_match(self):
         s = session([96] * 7200)
         self.assertIsNone(positions.find_match(s, self.dir / "missing"))
@@ -128,10 +156,20 @@ class Pairing(Temp):
         self.assertEqual(positions.align(s, rec, 2), [None, None, "BACK", None, "LEFT"])
         self.assertEqual(positions.align(s, rec, -2), ["LEFT", "RIGHT", None, None, None])
 
-    def test_flip_swaps_only_left_and_right(self):
+    def test_a_missing_reading_does_not_erase_one_in_the_same_second(self):
+        path = self.dir / "p.csv"
+        s = session([96] * 4)
+        for late, want in (("", "RIGHT"), ("BACK", "BACK")):       # a late tick, then the next on time
+            path.write_text("\n".join([HEADER, row(START_MS, "LEFT"), row(START_MS + 1650, "RIGHT"),
+                                       row(START_MS + 2000, late)]) + "\n")
+            rec = positions.read_positions(path)
+            self.assertEqual(positions.align(s, rec), ["LEFT", None, want, None])
+            self.assertEqual(positions.covered_s(s, rec), 2)
+
+    def test_flip_turns_the_phone_around_its_long_axis(self):
         rec = positions.read_positions(write(self.dir / "p.csv", positions.POSTURES))
         self.assertEqual(positions.align(session([96] * 6), rec, flip=True),
-                         ["BACK", "RIGHT", "LEFT", "STOMACH", "UPRIGHT", "UNKNOWN"])
+                         ["STOMACH", "RIGHT", "LEFT", "BACK", "UPRIGHT", "UNKNOWN"])
 
     def test_jitter_at_a_second_boundary_leaves_no_hole(self):
         lines = [row(START_MS + 1000 * i - i % 2, "BACK") for i in range(1, 9)]
@@ -142,22 +180,44 @@ class Pairing(Temp):
 
     @unittest.skipUnless(hasattr(time, "tzset"), "needs tzset")
     def test_daylight_saving_change_during_the_recording(self):
-        old = os.environ.get("TZ")
-
-        def restore():
-            os.environ.pop("TZ", None)
-            if old is not None:
-                os.environ["TZ"] = old
-            time.tzset()
-        self.addCleanup(restore)
-        os.environ["TZ"] = "America/New_York"
-        time.tzset()
+        self.timezone("America/New_York")
         start = datetime(2025, 11, 2, 0, 30)       # clocks go back at 02:00
         n = 4 * 3600
         rec = positions.read_positions(write(self.dir / "p.csv", ["BACK"] * (n - 1) + ["LEFT"],
                                              round(start.timestamp() * 1000)))
         got = positions.align(session([96] * n, start), rec)
         self.assertEqual((got[-1], got.count(None)), ("LEFT", 0))
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs tzset")
+    def test_start_in_the_repeated_hour_takes_the_one_with_more_readings(self):
+        self.timezone("America/New_York")
+        start = datetime(2025, 11, 2, 1, 30)
+        s = session([96] * 7200, start)
+        for fold in (0, 1):
+            folder = self.dir / str(fold)
+            folder.mkdir()
+            path = write(folder / "p.csv", ["LEFT"] + ["BACK"] * 7199,
+                         round(start.replace(fold=fold).timestamp() * 1000))
+            rec = positions.read_positions(path)
+            got = positions.align(s, rec)
+            self.assertEqual((got[0], got.count("BACK"), got.count(None)), ("LEFT", 7199, 0))
+            self.assertEqual(positions.covered_s(s, rec), 7200)
+            self.assertEqual(positions.find_match(s, folder), path)
+            shifted = positions.align(s, rec, offset_s=10)
+            self.assertEqual((shifted.index("LEFT"), shifted.count(None)), (10, 10))
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs tzset")
+    def test_start_in_the_repeated_hour_counts_readings_not_the_span(self):
+        self.timezone("America/New_York")
+        start = datetime(2025, 11, 2, 1, 30)
+        s = session([96] * 3600, start)
+        # both hours are inside the recording, but only the second has a sensor reading
+        path = write(self.dir / "p.csv", [""] * 3600 + ["RIGHT"] * 3600, round(start.timestamp() * 1000))
+        self.assertEqual(positions.align(s, positions.read_positions(path)), ["RIGHT"] * 3600)
+        self.assertEqual(positions.find_match(s, self.dir), path)
+        # equally good: the earlier hour
+        write(path, ["LEFT"] * 3600 + ["RIGHT"] * 3600, round(start.timestamp() * 1000))
+        self.assertEqual(positions.align(s, positions.read_positions(path)), ["LEFT"] * 3600)
 
 
 class PerPosture(unittest.TestCase):
@@ -216,7 +276,40 @@ class SomnoPose(Temp):
         _, text = self.export(["RIGHT", "BACK"], offset_s=-30, flip=True)
         (loaded,), _ = load_like_oscar(text)
         self.assertEqual(round(loaded[0][0]), START_MS - 30_000)
-        self.assertEqual([o for _, o, _ in loaded], [-90, 0])
+        self.assertEqual([o for _, o, _ in loaded], [-90, 180])
+
+    def test_flip_undoes_wearing_the_phone_screen_inward(self):
+        for x, y, z in ((0, 0, G), (0, 0, -G), (G, 0, 0), (-G, 0, 0), (0, G, 0), (3, 4, 5), (-3, 4, -5)):
+            inward = (-x if x else 0.0, y, -z if z else 0.0)       # what that phone measures
+            self.assertEqual(positions.somnopose_angles(inward, flip=True),
+                             positions.somnopose_angles((x, y, z)))
+
+    @unittest.skipUnless(os.name == "posix", "needs POSIX file modes")
+    def test_export_is_private_and_replaces_a_symlink(self):
+        old = os.umask(0)
+        self.addCleanup(os.umask, old)
+        self.export(["BACK"])
+        out = self.dir / "out.csv"
+        self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
+        out.chmod(0o644)                                           # from an earlier version
+        self.export(["BACK"])
+        self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
+        victim = self.dir / "victim"
+        victim.write_text("untouched")
+        out.unlink()
+        out.symlink_to(victim)
+        self.export(["BACK"])
+        self.assertEqual((victim.read_text(), out.is_symlink()), ("untouched", False))
+        self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
+
+    def test_a_failed_export_leaves_the_old_file_and_no_temporary_one(self):
+        self.export(["BACK"])
+        before = sorted(self.dir.iterdir()), (self.dir / "out.csv").read_bytes()
+        rec = positions.Recording(Path("x"), [positions.Reading(START_MS, "BACK", (0.0, 0.0, G)),
+                                              positions.Reading(START_MS, "BACK", ("?", 0, 0))], 0)
+        with self.assertRaises(TypeError):
+            positions.export_somnopose(rec, self.dir / "out.csv")
+        self.assertEqual((sorted(self.dir.iterdir()), (self.dir / "out.csv").read_bytes()), before)
 
     def test_epoch(self):
         rec = positions.Recording(Path("x"), [positions.Reading(
@@ -229,6 +322,29 @@ class SomnoPose(Temp):
         for accel, want in (((r, 0, r), (45, 90)), ((-r, 0, r), (-45, 90)), ((0, r, r), (0, 45))):
             for got, w in zip(positions.somnopose_angles(accel), want):
                 self.assertAlmostEqual(got, w)
+
+
+@unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "needs bash")
+class PullScript(Temp):
+    def test_pulled_files_are_private(self):
+        script = Path(__file__).resolve().parents[2] / "position-logger-android" / "pull_sessions.sh"
+        adb = self.dir / "bin" / "adb"              # stands in for the phone; -a copies its file modes
+        adb.parent.mkdir()
+        adb.write_text('#!/bin/sh\nfor dest; do :; done\n'
+                       'for n in 1 2; do echo new > "$dest/pos_$n.csv"; chmod 666 "$dest/pos_$n.csv"; done\n')
+        adb.chmod(0o755)
+        dest, victim = self.dir / "a folder", self.dir / "victim"
+        dest.mkdir()
+        victim.write_text("untouched")
+        (dest / "pos_1.csv").symlink_to(victim)
+        for name in ("pos_0.csv", "other.csv"):
+            (dest / name).write_text("old")
+            (dest / name).chmod(0o644)
+        subprocess.run(["bash", str(script), str(dest)], check=True, capture_output=True,
+                       env={**os.environ, "PATH": f"{adb.parent}:{os.environ['PATH']}"})
+        self.assertEqual({p.name: stat.S_IMODE(p.lstat().st_mode) for p in dest.iterdir()},
+                         {"pos_0.csv": 0o600, "pos_1.csv": 0o600, "pos_2.csv": 0o600, "other.csv": 0o644})
+        self.assertEqual((victim.read_text(), (dest / "pos_1.csv").read_text()), ("untouched", "new\n"))
 
 
 class Links(Temp):

@@ -172,6 +172,9 @@ Run from `cms50-manager/`, in PowerShell:
 * **Count a dip only if its fall was recorded.** Low readings straight after a
   gap are often the sensor settling. The raw readings, the lowest value and the
   times below a threshold still include them.
+* **Count a dip's low seconds between its final start and end.** A new fall moves the
+  end back to the peak, so a counter kept while scanning includes seconds of the next
+  dip and counts one event twice.
 * **One detector pass feeds everything** (`analysis.analyze`). ODI4 is the
   number of listed dips at least 4 points deep, so every count can be traced to
   a dip on the chart. A second pass with another threshold has its own baseline

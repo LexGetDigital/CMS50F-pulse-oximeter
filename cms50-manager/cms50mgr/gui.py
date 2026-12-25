@@ -666,7 +666,7 @@ class App:
         self.offset_box.bind("<FocusOut>", lambda e: self.apply_position_settings())
         ttk.Label(row, text="s").pack(side="left", padx=(0, 10))
         self.flip_var = tk.BooleanVar()
-        self.flip_box = ttk.Checkbutton(row, text="Flip Left/Right (screen inward)",
+        self.flip_box = ttk.Checkbutton(row, text="Screen inward (flip chest mount)",
                                         variable=self.flip_var, command=self.apply_position_settings)
         self.flip_box.pack(side="left")
         self.btn_somnopose = ttk.Button(row, text="Export for OSCAR (SomnoPose CSV)",

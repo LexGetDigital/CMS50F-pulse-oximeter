@@ -95,7 +95,7 @@ CREATE TABLE IF NOT EXISTS position_links (
     session_id    INTEGER PRIMARY KEY,
     path          TEXT,                   -- chosen by hand; NULL = match by time
     offset_s      INTEGER NOT NULL,       -- added to the position times
-    flip          INTEGER NOT NULL        -- 1 = swap LEFT and RIGHT
+    flip          INTEGER NOT NULL        -- 1 = phone worn screen inward (positions.FLIPPED)
 );
 """
 

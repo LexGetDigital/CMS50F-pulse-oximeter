@@ -10,8 +10,9 @@ import tempfile
 import unittest
 from datetime import timedelta
 from pathlib import Path
+from unittest import mock
 
-from cms50mgr import agent_tools, analysis, cli, mcp_server
+from cms50mgr import agent_tools, analysis, cli, mcp_server, positions
 from cms50mgr.agent_tools import TOOLS, ToolError, call_tool
 from cms50mgr.store import Library, PositionLink
 from test_positions import DIP, START, START_MS, write
@@ -107,11 +108,40 @@ class Tools(Data):
             out = self.call("get_posture_correlation", session_id=1)
             return {p["posture"]: p["duration_s"] for p in out["postures"]}, out["position"]
         times, info = first(flip=True, offset_s=-100)
-        self.assertEqual((times["BACK"], "RIGHT" in times, "LEFT" in times), (TURN - 100, False, True))
-        self.assertEqual((info["offset_s"], info["flip_left_right"]), (-100, True))
+        self.assertEqual((times["STOMACH"], "RIGHT" in times, "LEFT" in times), (TURN - 100, False, True))
+        self.assertEqual((info["offset_s"], info["screen_inward"]), (-100, True))
         other = write(self.dir / "other.csv", ["STOMACH"] * len(O2))
         times, info = first(path=other)
         self.assertEqual((times, info["matched_by"]), ({"STOMACH": len(O2)}, "hand"))
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs FIFOs")
+    def test_position_files_that_are_not_regular_files_are_not_opened(self):
+        fifo, link = self.dir / "fifo.csv", self.dir / "link.csv"
+        os.mkfifo(fifo)
+        link.symlink_to(fifo)
+        # Opening a FIFO for reading blocks until something writes to it.
+        with mock.patch.object(positions.os, "open", side_effect=AssertionError("opened")):
+            for path in (fifo, link, Path(os.devnull), self.dir):
+                with self.subTest(path):
+                    self.link(path=path)
+                    out = self.call("get_session_summary", session_id=1)
+                    self.assertFalse(out["position"]["paired"])
+                    self.assertIn("not a regular file", out["position"]["reason"])
+                    self.assertEqual(out["postures"], [])
+        self.assertEqual([s["has_position_file"] for s in self.call("list_sessions")["sessions"]],
+                         [False, False])
+        self.link()
+        os.mkfifo(self.dir / "positions" / "a.csv")               # passed over when matching by time
+        self.assertEqual(self.call("get_session_summary", session_id=1)["position"]["file"], "p.csv")
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs FIFOs")
+    def test_a_file_replaced_by_a_fifo_while_opening_is_refused(self):
+        regular = self.csv.stat()
+        fifo = self.dir / "fifo.csv"
+        os.mkfifo(fifo)
+        with mock.patch.object(Path, "stat", return_value=regular):
+            with self.assertRaisesRegex(positions.PositionError, "not a regular file"):
+                positions.read_positions(fifo)
 
     def test_desat_events(self):
         out = self.call("get_desat_events", session_id=1)

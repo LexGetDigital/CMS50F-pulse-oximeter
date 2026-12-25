@@ -148,7 +148,8 @@ def find_dips(spo2: list[int]) -> list[Dip]:
         reading that low, and the baseline restarts from the latest readings,
         so it adapts to a lasting change of level.
     A dip counts if it spent at least DIP_LOW_S seconds in total at DIP_DROP or
-    more below the baseline.
+    more below the baseline, counted between its own start and end. Dips don't
+    overlap, so no second counts toward two of them.
 
     There is no standard algorithm for this; it is this app's own definition.
     """
@@ -177,7 +178,7 @@ def find_dips(spo2: list[int]) -> list[Dip]:
         # SpO2 reached the drop: follow it to its end.
         nadir, nadir_at = v, i
         peak, peak_at = v, i       # highest reading since the nadir
-        low_s = near_s = 0
+        near_s = 0
         end, reason = n, "end of recording"
         for j in range(i, n):
             v = spo2[j]
@@ -190,7 +191,6 @@ def find_dips(spo2: list[int]) -> list[Dip]:
             if peak - nadir >= DIP_DROP and peak - v >= DIP_DROP:
                 end, reason = peak_at + 1, "new fall"
                 break
-            low_s += v <= base - DIP_DROP
             if v < nadir:
                 nadir, nadir_at = v, j
                 peak, peak_at = v, j
@@ -200,12 +200,14 @@ def find_dips(spo2: list[int]) -> list[Dip]:
             if near_s == RECOVERY_S:
                 end, reason = j - RECOVERY_S + 1, "recovery"
                 break
-        if low_s >= DIP_LOW_S:
-            dip_end = end
-            if reason == "timeout":
-                while spo2[dip_end - 1] > base - DIP_DROP:
-                    dip_end -= 1
-            dips.append(Dip(anchor + 1, dip_end, base, nadir, nadir_at, reason == "recovery"))
+        start, dip_end = anchor + 1, end
+        if reason == "timeout":
+            while spo2[dip_end - 1] > base - DIP_DROP:
+                dip_end -= 1
+        # Count only now: a new fall moves the end back to the peak, and the
+        # low seconds after it belong to the next dip.
+        if sum(v <= base - DIP_DROP for v in spo2[start:dip_end]) >= DIP_LOW_S:
+            dips.append(Dip(start, dip_end, base, nadir, nadir_at, reason == "recovery"))
         elif reason == "recovery":
             history.extend(spo2[i:end])
         if reason == "timeout":
