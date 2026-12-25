@@ -33,7 +33,8 @@ can't be installed over the old one.
 CMS50 Manager shows files in that folder next to the oximeter session they overlap,
 and exports them for OSCAR.
 
-Recordings are personal data. Keep them out of this repo.
+Recordings are personal data. `pull_sessions.sh` makes them readable by your user
+account only. Keep them out of this repo.
 
 ## The CSV
 
@@ -48,8 +49,9 @@ Recordings are personal data. Keep them out of this repo.
 * **`ax,ay,az`:** the newest raw reading in m/s², not averaged. Blank if the sensor
   delivered nothing in that second.
 * **`posture`:** `BACK`, `LEFT`, `RIGHT`, `STOMACH` or `UPRIGHT`, whichever axis is
-  closest to vertical. `UNKNOWN` is head-down. It assumes the placement above; for any
-  other placement, work it out from the raw values.
+  closest to vertical. `UNKNOWN` is head-down. It assumes the placement above. For a
+  phone worn screen inward, tick **Screen inward** in CMS50 Manager; for any other
+  placement, work it out from the raw values.
 * A second the app missed has no row. Data is forced to storage every 10 rows.
 
 ## adb commands

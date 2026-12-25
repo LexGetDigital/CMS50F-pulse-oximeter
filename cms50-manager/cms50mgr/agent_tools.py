@@ -12,6 +12,7 @@ call, so a call sees the current data and can never change it.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
@@ -175,6 +176,7 @@ def _get(lib: Library, sid: int) -> Session:
 
 
 def _position_path(lib: Library, s: Session, spans: dict) -> Optional[Path]:
+    """The file chosen by hand, which may be gone or not a regular file, or the match."""
     link = lib.position_link(s.id)
     return link.path or positions.find_match(s, positions.positions_dir(lib.path), link.offset_s, spans)
 
@@ -196,7 +198,7 @@ def _load(lib: Library, sid: int, spans: Optional[dict] = None) -> _Night:
             postures = positions.align(s, rec, link.offset_s, link.flip)
             info = {"paired": True, "file": path.name,
                     "matched_by": "hand" if link.path else "time",
-                    "offset_s": link.offset_s, "flip_left_right": link.flip,
+                    "offset_s": link.offset_s, "screen_inward": link.flip,
                     "unusable_rows": rec.skipped}
             if not any(postures):
                 postures = []
@@ -265,10 +267,11 @@ def list_sessions(lib: Library, limit: int = 20, from_date: Optional[str] = None
     for sid in ids[:limit]:
         s = lib.get(sid)
         st = analysis.analyze(s).stats
+        path = _position_path(lib, s, spans)
         rows.append({**_identity(s), "name": s.name, "duration_s": st.duration_s,
                      "usable_s": st.valid_s, "avg_spo2": st.spo2_mean, "min_spo2": st.spo2_min,
                      "odi3_per_h": st.odi3, "odi4_per_h": st.odi4,
-                     "has_position_file": _position_path(lib, s, spans) is not None})
+                     "has_position_file": path is not None and os.path.isfile(path)})
     return {"matching": len(ids), "returned": len(rows), "sessions": rows}
 
 

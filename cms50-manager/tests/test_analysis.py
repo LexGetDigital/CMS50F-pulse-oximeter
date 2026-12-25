@@ -84,6 +84,40 @@ class Dips(unittest.TestCase):
         self.assertEqual([(d.baseline, d.nadir) for d in dips], [(96, 90), (96, 88)])
         self.assertEqual(dips[0].end, dips[1].start)
 
+    def test_a_second_fall_does_not_lend_its_seconds_to_the_first_dip(self):
+        fall = [93, 90, 93, 92, 92, 90, 90, 90, 90, 90]
+        for tail in ([], [96] * 300):
+            a = analysis.analyze(session([96] * 3600 + fall + tail))
+            self.assertEqual([(d.start, d.end, d.length_s) for d in a.dips], [(3603, 3610, 7)])
+            self.assertEqual((a.stats.dips3, a.stats.dips4), (1, 1))
+        st = analysis.analyze(session([96] * 3600 + fall)).stats
+        self.assertEqual((st.odi3, st.odi4), (1.0, 1.0))
+
+    def test_two_falls_that_each_qualify_are_two_dips(self):
+        dips = analysis.find_dips(STEADY + [90] * 5 + [93] + [90] * 5 + STEADY)
+        self.assertEqual([(d.start, d.end) for d in dips], [(300, 306), (306, 311)])
+
+    def test_every_dip_qualifies_within_its_own_boundaries(self):
+        rnd = random.Random(2)
+        traces = [trace for _, trace, _, _ in TRACES]
+        for _ in range(300):
+            trace = [96] * 200
+            while len(trace) < 1200:          # short steps, with gaps and returns to the baseline
+                level = rnd.choice((0, 96, 96, 95, 94, 93, 93, 92, 91, 90, 88))
+                trace += [level] * rnd.choice((1, 1, 2, 3, 5, 12, 60 if level == 96 else 4))
+            traces.append(trace)
+        found = 0
+        for spo2 in traces:
+            end = 0
+            for dip in analysis.find_dips(spo2):
+                found += 1
+                low = sum(v <= dip.baseline - analysis.DIP_DROP for v in spo2[dip.start:dip.end] if v)
+                self.assertGreaterEqual(low, analysis.DIP_LOW_S)
+                self.assertGreaterEqual(dip.start, end)          # no second is in two dips
+                self.assertTrue(dip.start <= dip.nadir_at < dip.end)
+                end = dip.end
+        self.assertGreater(found, 1000)
+
     def test_pulse_rise(self):
         o2 = STEADY + [90] * 15 + STEADY
         for pulse, before, peak, rise in (

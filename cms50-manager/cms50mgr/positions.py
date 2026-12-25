@@ -12,16 +12,22 @@ from __future__ import annotations
 
 import csv
 import math
+import os
+import stat
+import tempfile
+from array import array
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import IO, Iterable, Optional
 
 from .analysis import RATE_MIN_S, Dip, valid_series
 from .store import Session
 
 POSTURES = ("BACK", "LEFT", "RIGHT", "STOMACH", "UPRIGHT", "UNKNOWN")
-FLIPPED = {"LEFT": "RIGHT", "RIGHT": "LEFT"}
+# Turning the phone screen inward, top edge still toward the head, is half a turn about its
+# long (y) axis: x and z change sign and y doesn't.
+FLIPPED = {"LEFT": "RIGHT", "RIGHT": "LEFT", "BACK": "STOMACH", "STOMACH": "BACK"}
 COLUMNS = ("pc_epoch_ms", "ax", "ay", "az", "posture")
 
 MIN_OVERLAP_S = 600            # pair automatically only with at least this much in common
@@ -101,10 +107,27 @@ def _header(line: str, path: Path) -> list[str]:
     return header
 
 
+def _open(path: Path, mode: str, **kw) -> IO:
+    """Open a position file for reading, but only a regular file: a FIFO would block
+    and a device could do anything. Checked before opening, so that nothing else is
+    touched, and again on the open file in case the path was replaced in between."""
+    def check(st: os.stat_result) -> None:
+        if not stat.S_ISREG(st.st_mode):
+            raise PositionError(f"Can't read {path}: it is not a regular file.")
+    check(path.stat())
+    f = open(path, mode, opener=lambda p, flags: os.open(p, flags | getattr(os, "O_NONBLOCK", 0)), **kw)
+    try:
+        check(os.fstat(f.fileno()))
+    except BaseException:
+        f.close()
+        raise
+    return f
+
+
 def read_positions(path: Path) -> Recording:
     path = Path(path)
     try:
-        with path.open(encoding="utf-8-sig", errors="replace", newline="") as f:
+        with _open(path, "r", encoding="utf-8-sig", errors="replace", newline="") as f:
             header = _header(f.readline(), path)
             readings, skipped = _parse(f, header)
     except OSError as e:
@@ -120,10 +143,10 @@ def read_span(path: Path) -> tuple[int, int]:
     """Time of the first and last reading (ms), without reading a long file whole."""
     path = Path(path)
     try:
-        with path.open("rb") as f:
+        with _open(path, "rb") as f:
             header = _header(f.readline().decode("utf-8-sig", "replace"), path)
             head = f.read(SPAN_BYTES)
-            f.seek(max(f.tell(), path.stat().st_size - SPAN_BYTES))
+            f.seek(max(f.tell(), os.fstat(f.fileno()).st_size - SPAN_BYTES))
             tail = f.read()
     except OSError as e:
         raise PositionError(f"Can't read {path}: {e.strerror}") from e
@@ -138,27 +161,56 @@ def positions_dir(library_path: Path) -> Path:
     return Path(library_path).parent / "positions"
 
 
-def _start_ms(s: Session) -> int:
-    """The session's naive local start as Unix time. Only the start is converted:
-    the oximeter's clock doesn't jump when daylight saving changes overnight."""
-    return round(s.start.timestamp() * 1000)
+def _starts_ms(s: Session) -> list[int]:
+    """The session's naive local start as Unix time. Two candidates, the earlier
+    first, if the clocks went back and that hour happened twice. Only the start is
+    converted: the oximeter's clock doesn't jump when daylight saving changes
+    overnight."""
+    first, second = (round(s.start.replace(fold=fold).timestamp() * 1000) for fold in (0, 1))
+    # In the hour skipped in spring, the second is the earlier one: not a repeated hour.
+    return [first, second] if second > first else [first]
 
 
 def overlap_s(s: Session, first_ms: int, last_ms: int, offset_s: int = 0) -> int:
-    """Seconds that a session and a position recording have in common."""
-    a = _start_ms(s)
-    b = a + 1000 * len(s.samples)
+    """Seconds between the first and last position reading that lie in the session,
+    whether or not there are readings in between."""
     shift = 1000 * offset_s
-    return max(0, min(b, last_ms + shift + 1000) - max(a, first_ms + shift)) // 1000
+    return max(max(0, min(a + 1000 * len(s.samples), last_ms + shift + 1000) - max(a, first_ms + shift))
+               // 1000 for a in _starts_ms(s))
+
+
+def _seconds(times_ms: Iterable[int], first_ms: int, start_ms: int, offset_s: int) -> list[int]:
+    """The second of a session starting at `start_ms` that each reading belongs to.
+
+    Readings are placed by whole seconds since the recording's first one, so a
+    millisecond of jitter around a second boundary doesn't leave a hole."""
+    base = (first_ms + 1000 * offset_s - start_ms) // 1000
+    return [base + (ms - first_ms + 500) // 1000 for ms in times_ms]
+
+
+def _posture_times(rec: Recording) -> tuple[int, array]:
+    """Time of the first reading, and of every reading with a posture (ms)."""
+    return rec.readings[0].ms, array("q", (r.ms for r in rec.readings if r.posture is not None))
+
+
+def _covered_s(s: Session, first_ms: int, times_ms: Iterable[int], offset_s: int) -> int:
+    n = len(s.samples)
+    return max(len({i for i in _seconds(times_ms, first_ms, a, offset_s) if 0 <= i < n})
+               for a in _starts_ms(s))
+
+
+def covered_s(s: Session, rec: Recording, offset_s: int = 0) -> int:
+    """Seconds of the session for which the recording has a posture."""
+    return _covered_s(s, *_posture_times(rec), offset_s)
 
 
 def find_match(s: Session, folder: Path, offset_s: int = 0,
                spans: Optional[dict] = None) -> Optional[Path]:
-    """The position file in `folder` that overlaps the session the most, if by
-    MIN_OVERLAP_S or half the session. Unusable files are passed over. `spans`
-    is a cache to keep between calls."""
+    """The position file in `folder` with a posture for the most seconds of the
+    session, if for at least MIN_OVERLAP_S or half the session. Unusable files are
+    passed over. `spans` is a cache to keep between calls."""
     spans = {} if spans is None else spans
-    best, best_s = None, min(MIN_OVERLAP_S, max(1, len(s.samples) // 2)) - 1
+    candidates = []
     for path in sorted(Path(folder).glob("*.csv")):
         try:
             st = path.stat()
@@ -167,7 +219,21 @@ def find_match(s: Session, folder: Path, offset_s: int = 0,
                 spans[key] = read_span(path)
         except (PositionError, OSError):
             continue
-        common = overlap_s(s, *spans[key], offset_s)
+        candidates.append((overlap_s(s, *spans[key], offset_s), path, key))
+    candidates.sort(key=lambda c: -c[0])
+    best, best_s = None, min(MIN_OVERLAP_S, max(1, len(s.samples) // 2)) - 1
+    for span_s, path, key in candidates:
+        # The span limits how many seconds can have a reading (rounding to whole seconds
+        # can add one at each end), so most files needn't be read whole.
+        if span_s + 2 <= best_s:
+            break
+        times_key = ("posture times", *key)
+        if times_key not in spans:
+            try:
+                spans[times_key] = _posture_times(read_positions(path))
+            except PositionError:
+                continue
+        common = _covered_s(s, *spans[times_key], offset_s)
         if common > best_s:
             best, best_s = path, common
     return best
@@ -176,18 +242,22 @@ def find_match(s: Session, folder: Path, offset_s: int = 0,
 def align(s: Session, rec: Recording, offset_s: int = 0, flip: bool = False) -> list[Optional[str]]:
     """Posture for each second of the session, None where there is no reading.
 
-    Readings are placed by whole seconds since the recording's first one, so a
-    millisecond of jitter around a second boundary doesn't leave a hole.
-    `flip` swaps LEFT and RIGHT, and nothing else.
+    If two readings fall in the same second, the later one with a posture counts.
+    If the session's start is ambiguous (see _starts_ms), the one that gives more
+    seconds a posture is used, or the earlier one if they are equal.
+    `flip` is for a phone worn screen inward: it swaps LEFT with RIGHT and BACK
+    with STOMACH.
     """
-    out: list[Optional[str]] = [None] * len(s.samples)
-    first = rec.readings[0].ms
-    base = (first + 1000 * offset_s - _start_ms(s)) // 1000
-    for r in rec.readings:
-        i = base + (r.ms - first + 500) // 1000
-        if 0 <= i < len(out):
-            out[i] = FLIPPED.get(r.posture, r.posture) if flip else r.posture
-    return out
+    first, times = rec.readings[0].ms, [r.ms for r in rec.readings]
+
+    def place(start_ms: int) -> list[Optional[str]]:
+        out: list[Optional[str]] = [None] * len(s.samples)
+        for i, r in zip(_seconds(times, first, start_ms, offset_s), rec.readings):
+            if 0 <= i < len(out) and r.posture is not None:
+                out[i] = FLIPPED.get(r.posture, r.posture) if flip else r.posture
+        return out
+
+    return max(map(place, _starts_ms(s)), key=lambda out: len(out) - out.count(None))
 
 
 # ---------- statistics ----------
@@ -224,11 +294,11 @@ def posture_stats(s: Session, dips: list[Dip], postures: list[Optional[str]]) ->
 def somnopose_angles(accel: tuple[float, float, float], flip: bool = False) -> tuple[float, float]:
     """Orientation and inclination in degrees, as SomnoPose defines them:
     orientation -180 to 180, 0 face up, positive to the right, negative to the
-    left; inclination 0 upright, 90 lying, 180 upside down.
+    left; inclination 0 upright, 90 lying, 180 upside down. `flip` as in align.
     (http://www.proximalbox.com/somnopose/help/export.html)"""
     ax, ay, az = accel
     if flip:
-        ax = -ax
+        ax, az = 0.0 - ax, 0.0 - az      # not -ax: atan2 tells -0.0 from 0.0
     return math.degrees(math.atan2(ax, az)), math.degrees(math.atan2(math.hypot(ax, az), ay))
 
 
@@ -239,17 +309,27 @@ def export_somnopose(rec: Recording, path: Path, offset_s: int = 0, flip: bool =
     Timestamps are seconds since 2001-01-01 00:00 UTC, moved by `offset_s` like
     the timeline, so they are in the oximeter's time. Seconds without a sensor
     reading have no row. OSCAR-SQL stops at an empty line, so there is none.
+
+    The file appears in one step, readable by the owner only (mkstemp makes it
+    0600). An existing file or symlink at `path` is replaced, never written through.
     """
+    path = Path(path)
     n = 0
-    with Path(path).open("w", newline="", encoding="ascii") as f:
-        f.write("Timestamp,Orientation,Inclination\n")
-        for r in rec.readings:
-            if r.accel is None or not any(r.accel):
-                continue
-            orientation, inclination = somnopose_angles(r.accel, flip)
-            t = (r.ms + 1000 * offset_s - SOMNOPOSE_EPOCH_MS) / 1000
-            f.write(f"{t:.3f},{orientation:.2f},{inclination:.2f}\n")
-            n += 1
+    fd, tmp = tempfile.mkstemp(prefix=".somnopose-", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", newline="", encoding="ascii") as f:
+            f.write("Timestamp,Orientation,Inclination\n")
+            for r in rec.readings:
+                if r.accel is None or not any(r.accel):
+                    continue
+                orientation, inclination = somnopose_angles(r.accel, flip)
+                t = (r.ms + 1000 * offset_s - SOMNOPOSE_EPOCH_MS) / 1000
+                f.write(f"{t:.3f},{orientation:.2f},{inclination:.2f}\n")
+                n += 1
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
     return n
 
 

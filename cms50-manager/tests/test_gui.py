@@ -172,7 +172,7 @@ class Window(WindowCase):
         self.app.offset_var.set("-500")
         self.app.apply_position_settings()
         self.app.flip_box.invoke()
-        self.assertEqual(self.chart.posture_runs[:2], [(0, 1500, "BACK"), (1500, len(O2) - 600, "RIGHT")])
+        self.assertEqual(self.chart.posture_runs[:2], [(0, 1500, "STOMACH"), (1500, len(O2) - 600, "RIGHT")])
         self.select(newest=False)
         self.assertEqual((self.app.offset_var.get(), self.app.flip_var.get()), ("0", False))
         self.select(newest=True)

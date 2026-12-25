@@ -84,9 +84,10 @@ so downloading the same session again does nothing.
 
 Recordings from the [Position Logger](../position-logger-android/README.md) are
 shown with the session they overlap. Put the CSV files in a `positions` folder
-next to `library.db` (where `pull_sessions.sh` saves them) and the one with the
-most time in common, at least 10 minutes, is paired automatically. For any other
-file, click **Choose position file…**; **Match by time** goes back to automatic.
+next to `library.db` (where `pull_sessions.sh` saves them). The one with a
+posture for the most seconds of the session is paired automatically, if it covers at
+least 10 minutes in total (half of a short session). For any other file, click
+**Choose position file…**; **Match by time** goes back to automatic.
 
 * **The strip under the pulse panel** shows the posture on the same time axis as
   the charts. It's blank where there is no position reading.
@@ -97,9 +98,13 @@ file, click **Choose position file…**; **Match by time** goes back to automati
 * **Shift position by** adds seconds to the position times. The logger uses the
   PC's clock and the oximeter its own, so they can differ. Line up a clear event
   that both recorded.
-* **Flip Left/Right** swaps LEFT and RIGHT only. A phone worn screen inward also
-  records lying on the back as STOMACH and the reverse; the switch doesn't correct
-  that, so wear it screen outward as described in the logger's README.
+* A session that starts in the hour repeated when the clocks go back in autumn could
+  belong to either of the two hours. The one with more position readings is used, or
+  the earlier one if they are equal.
+* **Screen inward (flip chest mount)** corrects a recording made with the screen
+  against the chest, top edge still toward the head: it swaps LEFT with RIGHT and BACK
+  with STOMACH. Earlier versions swapped only LEFT and RIGHT. Sessions saved with that
+  switch on now get the full correction.
 
 The file, shift and flip are remembered per session.
 
@@ -109,7 +114,8 @@ Data**. The columns are `Timestamp,Orientation,Inclination`: seconds since
 2001-01-01 UTC, then degrees as [SomnoPose defines
 them](http://www.proximalbox.com/somnopose/help/export.html) (orientation 0 face up,
 positive right, negative left; inclination 0 upright, 90 lying). The shift and flip
-are applied, so the times follow the oximeter's clock. OSCAR recognises a recording
+are applied, so the times follow the oximeter's clock. On Linux and macOS only your
+user account can read the file. OSCAR recognises a recording
 by its first second: after changing only the flip it skips the file as already
 imported, and after changing the shift it adds a second copy. Remove the earlier
 import first.
