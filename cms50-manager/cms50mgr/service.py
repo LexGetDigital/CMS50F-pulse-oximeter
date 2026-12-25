@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Callable, Iterable, Optional
 
 from .protocol import CMS50F, TESTED_MODELS, DeviceSession, OximeterError
-from .store import Library
+from .store import ClockSet, Library
 
 
 UNKNOWN_START_NOTE = ("Start time unknown: the oximeter reported no valid date, "
@@ -22,6 +22,7 @@ class DeviceInfo:
     device_id: str
     user: str
     sessions: list[DeviceSession]
+    read_at: datetime          # PC time just after the sessions were listed
 
     @property
     def tested(self) -> bool:
@@ -43,7 +44,7 @@ def read_device(port: Optional[str] = None, debug: bool = False) -> DeviceInfo:
         model = d.model()
         return DeviceInfo(port=d.port_name, model=model, vendor=d.vendor(),
                           device_id=d.device_id(), user=d.user(),
-                          sessions=d.sessions())
+                          sessions=d.sessions(), read_at=datetime.now())
 
 
 # A recording with fewer seconds of readings than this is treated as failed and
@@ -127,8 +128,82 @@ def download(info: DeviceInfo, indexes: Iterable[int], lib: Library,
     return results
 
 
-def sync_clock(port: Optional[str] = None) -> datetime:
-    now = datetime.now()
+def sync_clock(port: Optional[str] = None, lib: Optional[Library] = None) -> datetime:
+    """Set the oximeter's clock, and note it in `lib` for clock_status."""
     with CMS50F(port) as d:
+        key = d.device_id() or d.model()
+        starts = frozenset(s.start for s in d.sessions() if s.start is not None)
+        now = datetime.now().replace(microsecond=0)     # last, so the queries don't make it late
         d.sync_clock(now)
+    if lib is not None:
+        lib.record_clock_set(key, ClockSet(now, starts))
     return now
+
+
+# ---------- is the oximeter's clock right? ----------
+CLOCK_DRIFT_S = 3                        # report a difference of at least this much
+CLOCK_MAX_AGE = timedelta(days=7)        # and a clock set longer ago than this
+
+
+@dataclass(frozen=True)
+class ClockStatus:
+    """What the recordings on an oximeter say about its clock.
+
+    The protocol has no known command that reads the current time, so the difference
+    can't be measured. A recording can only prove a minimum: its times can't lie in the
+    future, nor before the clock was set if it was made after that. A smaller error, or
+    one in the other direction, stays unseen; hence the reminder after CLOCK_MAX_AGE.
+    """
+    drift_s: Optional[int]          # at least this far off, positive = ahead; None = nothing seen
+    from_length: bool               # drift_s rests on a reported length, which can be wrong
+    last_set: Optional[datetime]    # by this app
+    overdue: bool
+
+    @property
+    def alert(self) -> str:
+        """For the user; empty if there is nothing to say."""
+        from .analysis import fmt_duration
+        if self.drift_s is None:
+            if not self.overdue:
+                return ""
+            when = (f"was last set from this app on {self.last_set:%Y-%m-%d}" if self.last_set
+                    else "has never been set from this app")
+            return (f"The oximeter's clock {when}, so it may have drifted. "
+                    "Its current time can't be read over USB.")
+        off = fmt_duration(abs(self.drift_s))
+        if self.drift_s < 0:
+            return (f"The oximeter's clock seems at least {off} behind: a recording made after "
+                    f"the clock was set on {self.last_set:%Y-%m-%d %H:%M} has an earlier start time. "
+                    "The clock may have been reset.")
+        if self.from_length:
+            return (f"The oximeter's clock seems at least {off} ahead of this computer's: a recording "
+                    "ends in the future. If that recording is still running or was cut off, its "
+                    "length may be wrong instead.")
+        return (f"The oximeter's clock is at least {off} ahead of this computer's: "
+                "a recording starts in the future.")
+
+
+def clock_status(info: DeviceInfo, lib: Library, now: Optional[datetime] = None) -> ClockStatus:
+    now = now or datetime.now()
+    last = lib.clock_set(info.key)
+    starts, ends, behind = [0], [0], [0]
+    for s in info.sessions:
+        # Recordings from before the clock was set say nothing about it now.
+        if s.start is None or last and s.start in last.starts:
+            continue
+        ahead = int((s.start - info.read_at).total_seconds())
+        starts.append(ahead)
+        if status(info, s, lib) != "failed recording":   # those have a wrong length
+            ends.append(ahead + s.duration_s)
+        if last:
+            behind.append(int((last.sent_at - s.start).total_seconds()))
+    drift, from_length = None, False
+    if max(starts) >= CLOCK_DRIFT_S:
+        drift = max(starts)
+    elif max(behind) >= CLOCK_DRIFT_S:
+        drift = -max(behind)
+    elif max(ends) >= CLOCK_DRIFT_S:
+        drift, from_length = max(ends), True
+    # A time after `now` means this PC's clock has been changed since.
+    overdue = last is None or not timedelta(0) <= now - last.sent_at <= CLOCK_MAX_AGE
+    return ClockStatus(drift, from_length, last.sent_at if last else None, overdue)

@@ -97,7 +97,20 @@ CREATE TABLE IF NOT EXISTS position_links (
     offset_s      INTEGER NOT NULL,       -- added to the position times
     flip          INTEGER NOT NULL        -- 1 = phone worn screen inward (positions.FLIPPED)
 );
+-- When this app last sent the PC's time to an oximeter. The oximeter's clock can't be read
+-- back, so this is the only record of it.
+CREATE TABLE IF NOT EXISTS clock_sets (
+    device_id     TEXT PRIMARY KEY,
+    sent_at       TEXT NOT NULL,          -- ISO local time that was sent
+    starts        TEXT NOT NULL           -- start times then on the device, one per line
+);
 """
+
+
+@dataclass(frozen=True)
+class ClockSet:
+    sent_at: datetime
+    starts: frozenset[datetime]           # recordings stamped by the clock as it was before
 
 
 @dataclass(frozen=True)
@@ -216,4 +229,17 @@ class Library:
     def set_position_link(self, sid: int, link: PositionLink) -> None:
         self.db.execute("INSERT OR REPLACE INTO position_links VALUES (?,?,?,?)",
                         (sid, str(link.path) if link.path else None, link.offset_s, int(link.flip)))
+        self.db.commit()
+
+    def clock_set(self, device_id: str) -> Optional[ClockSet]:
+        """The last time this app set the oximeter's clock, if it ever did."""
+        r = self.db.execute("SELECT sent_at, starts FROM clock_sets WHERE device_id=?",
+                            (device_id,)).fetchone()
+        return ClockSet(datetime.fromisoformat(r[0]),
+                        frozenset(map(datetime.fromisoformat, r[1].split()))) if r else None
+
+    def record_clock_set(self, device_id: str, clock: ClockSet) -> None:
+        self.db.execute("INSERT OR REPLACE INTO clock_sets VALUES (?,?,?)",
+                        (device_id, clock.sent_at.isoformat(),
+                         "\n".join(t.isoformat() for t in sorted(clock.starts))))
         self.db.commit()

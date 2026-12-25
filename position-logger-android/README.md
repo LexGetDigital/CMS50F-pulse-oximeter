@@ -23,12 +23,19 @@ can't be installed over the old one.
 
 ## Use
 
-1. With the phone plugged into the PC, run `./sync_clock.sh`. **Repeat it after every
-   phone restart.** It also exempts the app from Android's battery optimisation.
+1. With the phone plugged into the PC, run `./sync_clock.sh`. **Repeat it before every
+   recording, and after every phone restart.** It prints how far the phone's clock had drifted
+   since the last sync, and warns above 2 seconds. It also exempts the app from Android's battery optimisation.
 2. Unplug the phone. Strap it to the chest, screen outward, top edge toward the head.
 3. Tap **START LOGGING**, then switch the screen off with the power button.
 4. Afterwards tap **STOP LOGGING**, plug the phone in and run
    `./pull_sessions.sh [DIR]`. The default is `~/Documents/CMS50 Manager/positions`.
+   It also compares the phone's clock with the PC's, and warns if it drifted more than
+   2 seconds, was last synced 24 hours ago or more, or isn't synced. Pull before you sync again: a
+   sync removes the drift.
+
+After updating these scripts, build and install the app again too. Version 0.1 doesn't report
+when it was last synced. The drift is shown with either version.
 
 CMS50 Manager shows files in that folder next to the oximeter session they overlap,
 and exports them for OSCAR.
@@ -38,7 +45,7 @@ account only. Keep them out of this repo.
 
 ## The CSV
 
-`pc_iso_utc,pc_epoch_ms,phone_epoch_ms,elapsed_ms,ax,ay,az,posture,battery_pct`
+`pc_iso_utc,pc_epoch_ms,phone_epoch_ms,elapsed_ms,ax,ay,az,posture,battery_pct,sync_age_s`
 
 * **Times:** `pc_*` is the PC's time in UTC, counted from the last sync using the
   phone's uptime (`elapsed_ms`). The phone's own clock (`phone_epoch_ms`) can be wrong.
@@ -52,6 +59,8 @@ account only. Keep them out of this repo.
   closest to vertical. `UNKNOWN` is head-down. It assumes the placement above. For a
   phone worn screen inward, tick **Screen inward** in CMS50 Manager; for any other
   placement, work it out from the raw values.
+* **`sync_age_s`:** seconds since the last clock sync. Blank without one. Version 0.1 of the
+  app doesn't write this column.
 * A second the app missed has no row. Data is forced to storage every 10 rows.
 
 ## adb commands

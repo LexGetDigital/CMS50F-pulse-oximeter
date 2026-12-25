@@ -42,6 +42,8 @@ POSTURE_COLORS = {"BACK": "#6a4ce2", "LEFT": "#ee7fac", "RIGHT": "#008a17",
                   "STOMACH": "#f2a600", "UPRIGHT": "#6aabf1", "UNKNOWN": "#9ca3af"}
 POSTURE_INK = {"BACK": "white", "RIGHT": "white"}      # label on the color; black elsewhere
 NO_POSITION = "no position data"
+WARN_INK = "#92400e"       # clock warnings
+WARN_FILL = "#fef3c7"
 
 
 def _open_folder(path: Path) -> None:
@@ -572,6 +574,7 @@ class App:
         self.chart = Chart(lower, on_change=self._on_chart_change, height=300)
         self._build_position_panel(lower)
         self.chart.pack(fill="both", expand=True)
+        self._build_clock_banner()
         self.copilot = CopilotPanel(self.body, self)
         self._widened = 0            # pixels added to the window for the Copilot
 
@@ -601,6 +604,26 @@ class App:
         self.progress.pack(side="right")
         self.status_var = tk.StringVar(value="Switch the oximeter on (screen lit), then click Read oximeter.")
         ttk.Label(bar, textvariable=self.status_var).pack(side="right", padx=8)
+
+    def _build_clock_banner(self):
+        """A warning about the oximeter's clock above the panes, packed only while there is one."""
+        self.clock_banner = tk.Frame(self.root, background=WARN_FILL, padx=8, pady=4)
+        self.btn_banner_clock = ttk.Button(self.clock_banner, text="Sync oximeter clock",
+                                           command=lambda: self.sync_clock(ask=False))
+        self.btn_banner_clock.pack(side="right", padx=(8, 0))
+        self.clock_var = tk.StringVar()
+        label = tk.Label(self.clock_banner, textvariable=self.clock_var, background=WARN_FILL,
+                         foreground=WARN_INK, font=("Segoe UI", 9), justify="left", anchor="w")
+        label.pack(side="left", fill="x", expand=True)
+        label.bind("<Configure>", lambda e: label.configure(wraplength=e.width))
+
+    def _update_clock_banner(self):
+        alert = service.clock_status(self.info, self.lib).alert if self.info else ""
+        self.clock_var.set(f"⚠ {alert}" if alert else "")
+        if alert:
+            self.clock_banner.pack(fill="x", padx=8, pady=(0, 6), before=self.body)
+        else:
+            self.clock_banner.pack_forget()
 
     def _tree(self, parent, cols, widths, anchors=None):
         frame = ttk.Frame(parent)
@@ -675,6 +698,11 @@ class App:
         self.position_var = tk.StringVar()
         ttk.Label(box, textvariable=self.position_var, foreground=AXIS, font=SMALL).pack(
             anchor="w", pady=(2, 0))
+        self.position_clock_var = tk.StringVar()
+        self.position_clock = ttk.Label(box, textvariable=self.position_clock_var,
+                                        foreground=WARN_INK, font=SMALL)   # packed while it has text
+        self.position_clock.bind(
+            "<Configure>", lambda e: self.position_clock.configure(wraplength=e.width))
         self.posture_table = ttk.Frame(box)
         self.posture_table.pack(fill="x")
 
@@ -766,7 +794,7 @@ class App:
         done(result)
 
     def _set_buttons(self, state):
-        for b in (self.btn_read, self.btn_new, self.btn_clock, self.btn_sel):
+        for b in (self.btn_read, self.btn_new, self.btn_clock, self.btn_banner_clock, self.btn_sel):
             b["state"] = state
 
     def _progress_cb(self, total_sessions: int):
@@ -821,6 +849,7 @@ class App:
                 start, s.index + 1, analysis.fmt_duration(s.duration_s),
                 "\u26a0 failed recording" if st == "failed recording" else st))
         self.status_var.set(f"{len(info.sessions)} session(s) on the oximeter, {new} new.")
+        self._update_clock_banner()
         if not info.tested and not self._warned_untested:
             self._warned_untested = True
             messagebox.showwarning("CMS50 Manager", info.untested_warning)
@@ -865,14 +894,18 @@ class App:
             messagebox.showwarning("CMS50 Manager", "\n\n".join(
                 f"Oximeter session #{r.index + 1}: {r.message}" for r in failed))
 
-    def sync_clock(self):
-        if not messagebox.askyesno("Set oximeter clock",
+    def sync_clock(self, ask: bool = True):
+        """`ask` is off for the banner's button, which already says why and what it does."""
+        if ask and not messagebox.askyesno("Set oximeter clock",
                                    "Set the oximeter's date and time to this computer's clock?\n\n"
                                    "Session start times come from the oximeter clock."):
             return
         port = self._port()
-        self._run("Setting clock…", lambda: service.sync_clock(port),
-                  lambda t: self.status_var.set(f"Sent {t:%Y-%m-%d %H:%M:%S}. Check the oximeter's clock."))
+
+        def done(t):
+            self.status_var.set(f"Sent {t:%Y-%m-%d %H:%M:%S}. Check the oximeter's clock.")
+            self._update_clock_banner()
+        self._run("Setting clock…", lambda: service.sync_clock(port, self.lib), done)
 
     # ---------- library ----------
     def _analysis(self, s: Session) -> analysis.Analysis:
@@ -962,6 +995,12 @@ class App:
                 text += (".  Dips count toward the posture they start in; rates are per hour of usable "
                          "readings in that posture, shown from 1 hour.")
         self.position_var.set(text)
+        warning = positions.clock_warning(self.recording) if self.recording else ""
+        self.position_clock_var.set(warning)
+        if warning:
+            self.position_clock.pack(fill="x", before=self.posture_table)
+        else:
+            self.position_clock.pack_forget()
         self.chart.show_postures(postures)
         self._fill_posture_table(positions.posture_stats(s, self._analysis(s).dips, postures)
                                  if postures else [])

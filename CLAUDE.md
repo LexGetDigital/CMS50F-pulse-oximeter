@@ -75,6 +75,7 @@ cms50-manager/
   tests/test_device.py       protocol, library, CLI against the simulated oximeter
   tests/test_analysis.py     statistics on synthetic traces
   tests/test_positions.py    position files, pairing, stats per posture, SomnoPose export
+  tests/test_clock_scripts.py  sync_clock.sh and pull_sessions.sh against a fake adb
   tests/test_report.py       the clinician report, word for word
   tests/test_agent_tools.py  agent tools, MCP server and `query` on a synthetic library
   tests/test_copilot.py      Copilot client against a scripted server on this computer
@@ -121,6 +122,9 @@ Run from `cms50-manager/`, in PowerShell:
   of the bytes after it. `PacketReader` resyncs on garbage.
 * The device reports `model "CMS50F"`, `vendor "Contec"`, `device_id "CMS50F"`,
   and `user "user"`. The library de-duplicates on `(device_id, start)`.
+* **No known command reads the oximeter's current time**, only the start and length of stored
+  sessions. So clock drift can't be measured. `service.clock_status` reports what the sessions
+  prove (a minimum) and when this app last set the clock. Never present that as the exact drift.
 * Session duration: the raw value ÷ 2 equals the sample count (1 Hz). Session
   data arrives as `0x0F` packets with 3 (SpO₂, pulse) pairs each, and the last
   packet is padded. `pulse == 0xFF` or SpO₂ outside 1–100 means no reading.

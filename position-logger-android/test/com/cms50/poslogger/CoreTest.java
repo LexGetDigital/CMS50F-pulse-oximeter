@@ -17,11 +17,11 @@ public class CoreTest {
 
         long ms = 946684800123L;  // 2000-01-01T00:00:00.123Z
         eq("pos_20000101_000000.csv", Core.fileName(ms));
-        eq("2000-01-01T00:00:00.123Z,946684800123,5,7,0.5000,-1.0000,9.7500,BACK,88\n",
-                Core.row(ms, 5, 7, new float[] {0.5f, -1, 9.75f}, 88));
+        eq("2000-01-01T00:00:00.123Z,946684800123,5,7,0.5000,-1.0000,9.7500,BACK,88,3600\n",
+                Core.row(ms, 5, 7, new float[] {0.5f, -1, 9.75f}, 88, 3600999L));
         // Unsynced clock, silent sensor, unknown battery: blanks in the same columns.
-        String blank = Core.row(null, 5, 7, null, -1);
-        eq(",,5,7,,,,,\n", blank);
+        String blank = Core.row(null, 5, 7, null, -1, null);
+        eq(",,5,7,,,,,,\n", blank);
         eq("" + Core.HEADER.split(",", -1).length, "" + blank.split(",", -1).length);
         System.out.println("CoreTest OK");
     }

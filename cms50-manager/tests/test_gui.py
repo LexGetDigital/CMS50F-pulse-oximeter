@@ -11,12 +11,13 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from cms50mgr import copilot, gui
+from cms50mgr import copilot, gui, service
 from cms50mgr.copilot_panel import DISCLAIMER, parse_markdown
-from cms50mgr.store import Library
+from cms50mgr.protocol import DeviceSession, OximeterError
+from cms50mgr.store import ClockSet, Library
 
 from test_copilot import NO_KEYS, FakeServer, calls, says
-from test_positions import load_like_oscar, write as write_positions
+from test_positions import HEADER, load_like_oscar, row, write as write_positions
 
 DIP = [94, 92, 90, 88, 87] + [86] * 20 + [88, 91, 94]
 O2 = ([96] * 600 + DIP) * 4 + [96] * 600 + [0] * 30 + [96] * 600
@@ -181,6 +182,25 @@ class Window(WindowCase):
         self.app.apply_position_settings()
         self.assertEqual(self.app.offset_var.get(), "-500")
 
+    def test_a_stale_phone_clock_is_pointed_out(self):
+        self.select(newest=True)
+        self.addCleanup(self.reset_positions)
+        self.assertEqual(self.app.position_clock_var.get(), "")
+        self.assertFalse(self.app.position_clock.winfo_ismapped())
+        start = round(self.chart.session.start.timestamp() * 1000)
+        stale = self.dir / "stale.csv"
+        stale.write_text("\n".join([HEADER + ",sync_age_s"] + [
+            f"{row(start + 1000 * i, 'BACK', 1000 * i)},{40 * 3600 + i}" for i in range(900)]) + "\n")
+        self.app._set_position_link(gui.PositionLink(path=stale))
+        self.root.update()
+        self.assertTrue(self.app.position_clock.winfo_ismapped())
+        self.assertIn("last synced 40 h earlier", self.app.position_clock_var.get())
+        self.assertIn("Shift position by", self.app.position_clock_var.get())
+        self.assertEqual(self.chart.posture_runs, [(0, 900, "BACK")])       # still shown
+        self.reset_positions()
+        self.root.update()
+        self.assertFalse(self.app.position_clock.winfo_ismapped())
+
     def test_choosing_a_file_by_hand(self):
         self.select(newest=True)
         self.addCleanup(self.reset_positions)
@@ -235,6 +255,87 @@ class Window(WindowCase):
             self.root.after(0, lambda: 1 / 0)
             self.root.update()
         self.assertIn("ZeroDivisionError", shown.call_args[0][1])
+
+
+class ClockBanner(WindowCase):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(self.forget)
+        self.now = datetime.now().replace(microsecond=0)
+
+    def forget(self):
+        self.app.info = None
+        self.app._update_clock_banner()
+        self.app.lib.db.execute("DELETE FROM clock_sets")
+        self.app.lib.db.commit()
+
+    def read(self, ahead_s):
+        """Click Read oximeter with a recording that starts `ahead_s` seconds from now."""
+        info = service.DeviceInfo("COMX", "CMS50F", "CONTEC", "dev", "user", [
+            DeviceSession(0, self.now + timedelta(seconds=ahead_s), 60)], self.now)
+        with mock.patch.object(service, "read_device", return_value=info):
+            self.app.btn_read.invoke()
+            self.wait()
+
+    def wait(self):
+        end = time.monotonic() + 10
+        while self.app.busy:
+            self.assertLess(time.monotonic(), end, "timed out")
+            self.root.update()
+            time.sleep(0.01)
+        self.root.update()
+
+    def banner(self):
+        """The text of the banner, or None while it's hidden."""
+        return self.app.clock_var.get() if self.app.clock_banner.winfo_ismapped() else None
+
+    def set_on(self, when):
+        self.app.lib.record_clock_set("dev", ClockSet(when, frozenset()))
+
+    def test_hidden_until_there_is_a_reason(self):
+        self.assertIsNone(self.banner())
+        self.set_on(self.now - timedelta(days=1))
+        self.read(-3600)
+        self.assertIsNone(self.banner())
+        self.set_on(self.now - timedelta(days=8))
+        self.read(-3600)
+        self.assertIn("was last set from this app on", self.banner())
+        self.read(600)
+        self.assertIn("at least 0:10:00 ahead", self.banner())
+
+    def test_one_click_sets_the_clock(self):
+        self.read(600)
+
+        def sync(port, lib):
+            lib.record_clock_set("dev", ClockSet(self.now, frozenset(s.start for s in self.app.info.sessions)))
+            return self.now
+        with mock.patch.object(service, "sync_clock", side_effect=sync) as called, \
+                mock.patch.object(gui.messagebox, "askyesno") as asked:
+            self.app.btn_banner_clock.invoke()
+            self.assertEqual(str(self.app.btn_banner_clock["state"]), "disabled")
+            self.wait()
+        called.assert_called_once()
+        asked.assert_not_called()
+        self.assertIsNone(self.banner())
+        self.assertIn("Check the oximeter's clock", self.app.status_var.get())
+
+    def test_the_banner_stays_if_setting_fails(self):
+        self.read(600)
+        with mock.patch.object(service, "sync_clock", side_effect=OximeterError("off")), \
+                mock.patch.object(gui.messagebox, "showerror") as shown, \
+                mock.patch.object(gui.traceback, "print_exc"):
+            self.app.btn_banner_clock.invoke()
+            self.wait()
+        shown.assert_called_once()
+        self.assertIsNotNone(self.banner())
+        self.assertEqual(str(self.app.btn_banner_clock["state"]), "normal")
+
+    def test_the_toolbar_button_still_asks(self):
+        with mock.patch.object(service, "sync_clock") as called, \
+                mock.patch.object(gui.messagebox, "askyesno", return_value=False) as asked:
+            self.app.btn_clock.invoke()
+        asked.assert_called_once()
+        called.assert_not_called()
 
 
 class CopilotPanel(WindowCase):

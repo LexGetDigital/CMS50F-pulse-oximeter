@@ -16,7 +16,7 @@ import os
 import stat
 import tempfile
 from array import array
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import IO, Iterable, Optional
@@ -33,6 +33,9 @@ COLUMNS = ("pc_epoch_ms", "ax", "ay", "az", "posture")
 MIN_OVERLAP_S = 600            # pair automatically only with at least this much in common
                                # (or half of a session shorter than twice this)
 SPAN_BYTES = 65536             # read this much of each end of a file to find its time span
+INT64 = range(-2**63, 2**63)   # what array("q") can hold
+SYNC_MAX_AGE_S = 24 * 3600     # mention a phone clock synced longer ago than this
+SYNC_DRIFT_MS = 2000           # or found to be off by more than this
 SOMNOPOSE_EPOCH_MS = 978_307_200_000   # 2001-01-01 00:00 UTC
 
 
@@ -48,10 +51,21 @@ class Reading:
 
 
 @dataclass
+class PhoneClock:
+    """What a file shows about the clock behind its PC times. The logger counts from its
+    last sync with the phone's uptime, so the error grows with the time since then."""
+    unsynced: int = 0                  # rows logged before any sync: they have no PC time
+    sync_age_s: Optional[int] = None   # longest time since the last sync; None: not in the file
+    uptime_s: Optional[int] = None     # a sync doesn't outlast a restart, so it's no older
+    drift_ms: int = 0                  # corrected by syncs during the recording; positive = was ahead
+
+
+@dataclass
 class Recording:
     path: Path
     readings: list[Reading]    # in time order, never empty
     skipped: int               # damaged rows, and rows without a PC time
+    clock: PhoneClock = field(default_factory=PhoneClock)
 
 
 @dataclass
@@ -73,18 +87,29 @@ class PostureStats:
 
 
 # ---------- reading ----------
-def _parse(lines: Iterable[str], header: list[str]) -> tuple[list[Reading], int]:
-    """Readings from CSV lines, and how many rows were unusable. A row cut off
-    by a power loss has too few fields and is dropped."""
+def _parse(lines: Iterable[str], header: list[str]) -> tuple[list[Reading], int, PhoneClock]:
+    """Readings from CSV lines, how many rows were unusable, and what the rows show about
+    the phone's clock. A row cut off by a power loss has too few fields and is dropped."""
     col = {name: header.index(name) for name in COLUMNS}
-    out, skipped = [], 0
+
+    def optional(row: list[str], name: str) -> Optional[int]:
+        try:
+            return int(row[header.index(name)])
+        except ValueError:           # no such column, or not a number
+            return None
+
+    out, skipped, clock = [], 0, PhoneClock()
+    first_boot_ms = None             # PC time at which the phone started, by the first sync seen
     for row in csv.reader(line.replace("\0", "") for line in lines):
         if not row:
             continue
         try:
             if len(row) != len(header):
                 raise ValueError("wrong number of fields")
+            clock.unsynced += not row[col["pc_epoch_ms"]]
             ms = int(row[col["pc_epoch_ms"]])
+            if ms not in INT64:
+                raise ValueError("time out of range")
             posture = row[col["posture"]] or None
             if posture is not None and posture not in POSTURES:
                 raise ValueError("unknown posture")
@@ -96,7 +121,16 @@ def _parse(lines: Iterable[str], header: list[str]) -> tuple[list[Reading], int]
             skipped += 1
             continue
         out.append(Reading(ms, posture, accel))
-    return out, skipped
+        age, elapsed = optional(row, "sync_age_s"), optional(row, "elapsed_ms")
+        if age is not None:
+            clock.sync_age_s = max(age, clock.sync_age_s or 0)
+        if elapsed is not None:
+            clock.uptime_s = max(elapsed // 1000, clock.uptime_s or 0)
+            # Constant until the next sync, which changes it by the drift since the last one.
+            if first_boot_ms is None:
+                first_boot_ms = ms - elapsed
+            clock.drift_ms = first_boot_ms - (ms - elapsed)
+    return out, skipped, clock
 
 
 def _header(line: str, path: Path) -> list[str]:
@@ -129,14 +163,33 @@ def read_positions(path: Path) -> Recording:
     try:
         with _open(path, "r", encoding="utf-8-sig", errors="replace", newline="") as f:
             header = _header(f.readline(), path)
-            readings, skipped = _parse(f, header)
+            readings, skipped, clock = _parse(f, header)
     except OSError as e:
         raise PositionError(f"Can't read {path}: {e.strerror}") from e
     if not readings:
         raise PositionError(f"{path.name} has no rows with a PC time, so it can't be lined up with a "
                             "session. Run sync_clock.sh after every phone restart.")
     readings.sort(key=lambda r: r.ms)
-    return Recording(path, readings, skipped)
+    return Recording(path, readings, skipped, clock)
+
+
+def clock_warning(rec: Recording) -> str:
+    """Why the position times may be off, for the user; empty if nothing suggests it."""
+    c, found = rec.clock, []
+    if c.unsynced:
+        found.append(f"{c.unsynced} rows have no PC time because the clock wasn't synced")
+    if abs(c.drift_ms) > SYNC_DRIFT_MS:
+        found.append(f"a sync during the recording found the clock {abs(c.drift_ms) / 1000:.1f} s "
+                     f"{'ahead' if c.drift_ms > 0 else 'behind'}; earlier positions aren't corrected")
+    if c.sync_age_s is not None:
+        if c.sync_age_s > SYNC_MAX_AGE_S:
+            found.append(f"last synced {c.sync_age_s // 3600} h earlier")
+    elif c.uptime_s is not None and c.uptime_s > SYNC_MAX_AGE_S:
+        found.append(f"last synced possibly up to {c.uptime_s // 3600} h earlier; the file doesn't say")
+    if not found:
+        return ""
+    return (f"⚠ Phone clock: {'; '.join(found)}. If dips and position changes don't line up, "
+            "fine-tune “Shift position by”.")
 
 
 def read_span(path: Path) -> tuple[int, int]:

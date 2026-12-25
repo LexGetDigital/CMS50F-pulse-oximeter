@@ -8,7 +8,8 @@ import java.util.TimeZone;
 /** Posture and CSV formatting. No Android classes, so build.sh can test it on the PC. */
 final class Core {
     static final String HEADER =
-            "pc_iso_utc,pc_epoch_ms,phone_epoch_ms,elapsed_ms,ax,ay,az,posture,battery_pct";
+            "pc_iso_utc,pc_epoch_ms,phone_epoch_ms,elapsed_ms,ax,ay,az,posture,battery_pct,"
+            + "sync_age_s";
 
     private Core() {}
 
@@ -26,11 +27,12 @@ final class Core {
     }
 
     /**
-     * One CSV line. pcMs is null when the clock isn't synced, a is null when the sensor
+     * One CSV line. pcMs and syncAgeMs are null when the clock isn't synced, a is null when the sensor
      * delivered nothing since the last row, battery is negative when unknown. All are
      * written as blanks, never as made-up values.
      */
-    static String row(Long pcMs, long phoneMs, long elapsedMs, float[] a, int battery) {
+    static String row(Long pcMs, long phoneMs, long elapsedMs, float[] a, int battery,
+                      Long syncAgeMs) {
         StringBuilder b = new StringBuilder(112);
         if (pcMs != null) b.append(isoUtc(pcMs)).append(',').append(pcMs.longValue());
         else b.append(',');
@@ -43,6 +45,8 @@ final class Core {
         }
         b.append(',');
         if (battery >= 0) b.append(battery);
+        b.append(',');
+        if (syncAgeMs != null) b.append(syncAgeMs / 1000);
         return b.append('\n').toString();
     }
 
