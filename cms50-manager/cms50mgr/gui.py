@@ -16,7 +16,8 @@ from pathlib import Path
 from tkinter import filedialog, font as tkfont, messagebox, scrolledtext, simpledialog, ttk
 from typing import Callable, Optional
 
-from . import analysis, positions, service
+from . import analysis, copilot, positions, service
+from .copilot_panel import CopilotPanel
 from .protocol import OximeterError, find_ports
 from .report import report_text
 from .store import Library, PositionLink, Session
@@ -33,6 +34,7 @@ DIP_EDGE = "#b45309"
 GAP_FILL = "#e5e7eb"       # no reading
 SEL_FILL = "#93c5fd"       # drag-to-zoom selection
 SEL_EDGE = "#1d4ed8"
+MARK_COLOR = "#7c3aed"     # the second marked by jump_to
 SMALL = ("Segoe UI", 8)
 # Fixed color per posture, checked for color-blind separation. Labels and the
 # summary table carry the same information, so color is never the only cue.
@@ -62,6 +64,7 @@ class Chart(tk.Canvas):
 
     PAD_L, PAD_R, PAD_T, PAD_B, GAP = 56, 16, 20, 26, 20
     MIN_VIEW_S = 60
+    JUMP_RADIUS_S = 300
     STRIP_H, STRIP_GAP = 16, 6       # sleep-position strip under the pulse panel
 
     def __init__(self, master, on_change: Optional[Callable[[], None]] = None, **kw):
@@ -73,6 +76,7 @@ class Chart(tk.Canvas):
         self.postures: list[Optional[str]] = []      # per second; empty = no strip
         self.posture_runs: list[tuple[int, int, str]] = []
         self.selected: Optional[int] = None
+        self.marked: Optional[int] = None            # second marked by jump_to
         self.v0, self.v1 = 0, 1
         self.on_change = on_change
         self._drag: Optional[tuple[int, int, int, str, bool]] = None
@@ -98,7 +102,7 @@ class Chart(tk.Canvas):
         self.dips = dips
         self.o2, self.pulse = analysis.valid_series(s) if s else ([], [])
         self.postures, self.posture_runs = [], []
-        self.selected = None
+        self.selected = self.marked = None
         self.v0, self.v1 = 0, max(1, len(self.o2))
         self._changed()
 
@@ -123,12 +127,22 @@ class Chart(tk.Canvas):
     def select_dip(self, k: Optional[int], zoom: bool = True) -> None:
         if k is None or not (0 <= k < len(self.dips)):
             return
-        self.selected = k
+        self.selected, self.marked = k, None
         if zoom:
             d = self.dips[k]
             span = max(600, d.length_s + 240)       # at least 10 minutes of context
             mid = (d.start + d.end) // 2
             self._set_view(mid - span // 2, mid + span // 2)
+        self._changed()
+
+    def jump_to(self, second: int, radius: int = JUMP_RADIUS_S) -> None:
+        """Center the view on a second, mark it, and select the dip it lies in.
+        Near the start or end the view keeps its width, so it's off center."""
+        if not 0 <= second < len(self.o2):
+            return
+        self.marked = second
+        self.selected = next((k for k, d in enumerate(self.dips) if d.start <= second < d.end), None)
+        self._set_view(second - radius, second + radius)
         self._changed()
 
     def step_dip(self, direction: int) -> None:
@@ -198,11 +212,13 @@ class Chart(tk.Canvas):
         o_lo = min(78, min(o2, default=80) - 2)
         p_lo, p_hi = max(0, min(pr, default=50) - 10), max(pr, default=100) + 10
         self._shade(top, bot)
+        self._mark_line(top)
         self._panel(top, o_lo, 100, self.o2, SPO2_COLOR, "SpO₂ %")
         self._panel(bot, p_lo, p_hi, self.pulse, PULSE_COLOR, "Pulse bpm")
         self._dip_details(top, o_lo, 100)
         self._pulse_markers(bot, p_lo, p_hi)
         self._posture_strip()
+        self._mark_label(top)
         self._time_axis(self._strip())
         self._legend(top)
 
@@ -242,6 +258,29 @@ class Chart(tk.Canvas):
                 self.create_text((xa + xb) / 2, (y0 + y1) / 2, text=p, font=SMALL,
                                  fill=POSTURE_INK.get(p, "black"), tags="posture")
         self.create_rectangle(x0, y0, x1, y1, outline=GRID)
+
+    def _mark_x(self) -> Optional[float]:
+        if self.marked is None or not self.v0 <= self.marked < self.v1:
+            return None
+        return self._x(self.marked + 0.5)
+
+    def _mark_line(self, box) -> None:
+        """A line through both panels at the marked second, behind the readings."""
+        x = self._mark_x()
+        if x is not None:
+            self.create_line(x, box[1], x, self._strip()[1], fill=MARK_COLOR, width=2, tags="mark")
+
+    def _mark_label(self, box) -> None:
+        x = self._mark_x()
+        if x is None:
+            return
+        right = x > (box[0] + box[2]) / 2
+        t = self.create_text(x + (-7 if right else 7), box[3] - 4, anchor="se" if right else "sw", fill="white",
+                             text=(self.session.start + timedelta(seconds=self.marked)).strftime("%H:%M:%S"),
+                             font=("Segoe UI", 8, "bold"), tags="mark")
+        bb = self.bbox(t)
+        self.tag_lower(self.create_rectangle(bb[0] - 4, bb[1] - 1, bb[2] + 4, bb[3] + 1, width=0,
+                                             fill=MARK_COLOR, tags="mark"), t)
 
     def _dip_details(self, box, lo, hi) -> None:
         """Baseline and lowest reading of each dip that is wide enough."""
@@ -415,7 +454,7 @@ class Chart(tk.Canvas):
                 self._set_view(self._index_at(x0), self._index_at(x1))
                 self.selected = None
         elif not moved:
-            self.selected = self._dip_at(self._index_at(e.x))
+            self.selected, self.marked = self._dip_at(self._index_at(e.x)), None
         self._drag = None
         self._changed()
 
@@ -507,8 +546,10 @@ class App:
         style.configure("Treeview", rowheight=tkfont.nametofont("TkDefaultFont").metrics("linespace") + 6)
 
         self._build_toolbar()
-        panes = ttk.PanedWindow(root, orient="vertical")
-        panes.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        self.body = ttk.PanedWindow(root, orient="horizontal")
+        self.body.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        panes = ttk.PanedWindow(self.body, orient="vertical")
+        self.body.add(panes, weight=1)
         upper = ttk.PanedWindow(panes, orient="horizontal")
         panes.add(upper, weight=1)
         self._build_device_panel(upper)
@@ -531,6 +572,8 @@ class App:
         self.chart = Chart(lower, on_change=self._on_chart_change, height=300)
         self._build_position_panel(lower)
         self.chart.pack(fill="both", expand=True)
+        self.copilot = CopilotPanel(self.body, self)
+        self._widened = 0            # pixels added to the window for the Copilot
 
         self.refresh_ports()
         self.refresh_library()
@@ -552,7 +595,9 @@ class App:
         self.btn_new.pack(side="left", padx=2)
         self.btn_clock = ttk.Button(bar, text="Set oximeter clock", command=self.sync_clock)
         self.btn_clock.pack(side="left", padx=2)
-        self.progress = ttk.Progressbar(bar, length=160, mode="determinate")
+        self.btn_copilot = ttk.Button(bar, text="Copilot ▸", command=self.toggle_copilot)
+        self.btn_copilot.pack(side="right", padx=(8, 0))
+        self.progress = ttk.Progressbar(bar, length=70, mode="determinate")
         self.progress.pack(side="right")
         self.status_var = tk.StringVar(value="Switch the oximeter on (screen lit), then click Read oximeter.")
         ttk.Label(bar, textvariable=self.status_var).pack(side="right", padx=8)
@@ -632,6 +677,51 @@ class App:
             anchor="w", pady=(2, 0))
         self.posture_table = ttk.Frame(box)
         self.posture_table.pack(fill="x")
+
+    # ---------- Copilot ----------
+    def toggle_copilot(self) -> None:
+        """Show or hide the Copilot, widening the window for it where the screen has room."""
+        root, panel = self.root, self.copilot
+        root.update_idletasks()
+        if panel.shown:
+            self.body.forget(panel.frame)
+            if self._widened and root.state() == "normal":
+                root.geometry(f"{max(root.minsize()[0], root.winfo_width() - self._widened)}x{root.winfo_height()}")
+            self._widened = 0
+        else:
+            before = root.winfo_width()
+            if root.state() == "normal":
+                room = root.winfo_screenwidth() - root.winfo_rootx() - before
+                self._widened = max(0, min(panel.WIDTH, room))
+            if self._widened:        # not in a maximized window, which has no room
+                root.geometry(f"{before + self._widened}x{root.winfo_height()}")
+            self.body.add(panel.frame, weight=0)
+            root.update_idletasks()
+            self.body.sashpos(0, self.body.winfo_width() - panel.WIDTH)
+        panel.shown = not panel.shown
+        self.btn_copilot["text"] = "Copilot ◂" if panel.shown else "Copilot ▸"
+        if panel.shown:
+            panel.entry.focus_set()
+
+    def copilot_view(self) -> Optional[copilot.View]:
+        c = self.chart
+        if not c.session:
+            return None
+        return copilot.View(c.session, c.v0, c.v1, c.dips, bool(c.postures),
+                            c.dips[c.selected] if c.selected is not None else None,
+                            tuple(s.id for s in self._selected()))
+
+    def jump_to(self, session_id: int, second: int) -> None:
+        """Show a second of a session on the chart, switching to the session if needed."""
+        iid = str(session_id)
+        if iid not in self.sessions:
+            self.status_var.set("That session is no longer in the library.")
+            return
+        if self.chart.session is None or self.chart.session.id != session_id:
+            self.lib_tree.selection_set(iid)
+            self.lib_tree.see(iid)
+            self._on_select()        # now, not when Tk delivers the event: showing resets the zoom
+        self.chart.jump_to(second)
 
     # ---------- background work ----------
     def _callback_error(self, exc, value, tb):
@@ -958,6 +1048,10 @@ class App:
             self.dip_var.set("")
         elif c.selected is not None:
             self.dip_var.set(dip_text(c.dips[c.selected], c.selected, len(c.dips), c.session))
+        elif c.marked is not None:
+            o2, t = c.o2[c.marked], c.session.start + timedelta(seconds=c.marked)
+            self.dip_var.set(f"{t:%H:%M:%S}: " + (
+                f"SpO₂ {o2}%, pulse {c.pulse[c.marked]}, not in a dip" if o2 else "no reading"))
         else:
             self.dip_var.set("Click a dip for details" if c.dips else "No dips in this session")
 
@@ -1059,6 +1153,7 @@ class App:
             self._show_device(self.info)
 
     def _close(self):
+        self.copilot.close()
         self.root.after_cancel(self._pump_id)
         self.lib.close()
         self.root.destroy()

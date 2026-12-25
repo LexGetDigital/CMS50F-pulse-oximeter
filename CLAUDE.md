@@ -65,6 +65,9 @@ cms50-manager/
     agent_tools.py      read-only tools for AI assistants: one registry with JSON Schemas,
                         used by the MCP server, `query` and any other front end
     mcp_server.py       MCP over stdio (newline-delimited JSON-RPC, stdlib only)
+    copilot.py          Copilot without the window: settings, HTTP client (stdlib), tool-calling
+                        loop, prompts of the quick actions, clock times in answers
+    copilot_panel.py    Copilot side panel and settings dialog (tkinter)
     cli.py              argparse CLI; no subcommand = GUI
     gui.py              tkinter app; Chart is a hand-drawn Canvas (no matplotlib):
                         min/max binning, shaded dips and gaps, drag to zoom
@@ -74,7 +77,8 @@ cms50-manager/
   tests/test_positions.py    position files, pairing, stats per posture, SomnoPose export
   tests/test_report.py       the clinician report, word for word
   tests/test_agent_tools.py  agent tools, MCP server and `query` on a synthetic library
-  tests/test_gui.py          the window on a synthetic library, off screen
+  tests/test_copilot.py      Copilot client against a scripted server on this computer
+  tests/test_gui.py          the window and the Copilot panel on a synthetic library, off screen
 position-logger-android/    Android app: logs chest position at 1 Hz (no Gradle; see its README)
 tools/privacy_check.py      commit hook: blocks data files and real-data references
 docs/                       design notes (google-health-sleep.md: planned Fitbit sleep import)
@@ -214,6 +218,23 @@ it for facts, then write our own.
 * Keep results small enough for a model to read. Limits and skipped data are stated in
   the result, never silent.
 * In `mcp_server.py`, stdout carries protocol messages only.
+
+## Copilot (`cms50mgr/copilot.py`, `copilot_panel.py`)
+
+* It reaches the library only through `agent_tools.call_tool`. Don't put figures of your own
+  in a prompt; the app may point at a dip or a window, and the model looks up the numbers.
+* The system prompt's limits (no diagnosis, no treatment, no CPAP pressures, no invented
+  numbers) and the disclaimer in the panel stay.
+* `copilot.json` holds an API key: owner-only file, never logged, never in an error message.
+  Redirects are refused, because they would carry the key and the readings elsewhere.
+* Credentials belong to one origin. `Settings` drops them when its address moves to another, and
+  the settings dialog clears its fields. A key from the environment needs the user's opt-in for
+  that server. A new base URL also cancels the running question and empties the history.
+* Plain `http://` is refused outside this computer and the local network, by the address as written
+  (`_check_transport`) and again by the resolved IP when connecting (`_connect_locally`). A name
+  without a dot can lead to a public address. Connect to the IP that was checked; never resolve twice.
+* The user must see where the data goes and whether an answer used any lookup.
+* Tests use the scripted `FakeServer`, never a real model or address.
 
 ## Conventions
 
