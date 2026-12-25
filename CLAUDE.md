@@ -60,6 +60,7 @@ cms50-manager/
     store.py            SQLite library (Session, Library), sample packing
     analysis.py         dips and stats (analyze -> Analysis), CSV/JSON/summary export
     report.py           plain-text summary for a clinician
+    positions.py        sleep-position CSVs: pairing, stats per posture, SomnoPose export
     service.py          device+library operations shared by CLI and GUI
     cli.py              argparse CLI; no subcommand = GUI
     gui.py              tkinter app; Chart is a hand-drawn Canvas (no matplotlib):
@@ -67,6 +68,7 @@ cms50-manager/
   tests/fakes.py             FakeOximeter (simulated CMS50F) and make_session
   tests/test_device.py       protocol, library, CLI against the simulated oximeter
   tests/test_analysis.py     statistics on synthetic traces
+  tests/test_positions.py    position files, pairing, stats per posture, SomnoPose export
   tests/test_report.py       the clinician report, word for word
   tests/test_gui.py          the window on a synthetic library, off screen
 position-logger-android/    Android app: logs chest position at 1 Hz (no Gradle; see its README)

@@ -80,6 +80,40 @@ Selecting it and clicking **Download selected** checks it again.
 Sessions already in the library are recognised by device ID and start time,
 so downloading the same session again does nothing.
 
+### Sleep position
+
+Recordings from the [Position Logger](../position-logger-android/README.md) are
+shown with the session they overlap. Put the CSV files in a `positions` folder
+next to `library.db` (where `pull_sessions.sh` saves them) and the one with the
+most time in common, at least 10 minutes, is paired automatically. For any other
+file, click **Choose position file…**; **Match by time** goes back to automatic.
+
+* **The strip under the pulse panel** shows the posture on the same time axis as
+  the charts. It's blank where there is no position reading.
+* **The table** gives the oximetry per posture. A dip counts toward the posture
+  at the second it starts. ODI is per hour of usable readings in that posture and
+  is left out below one hour. With few dips, a dip close to a change of posture
+  can alter the comparison, so look at the counts in brackets too.
+* **Shift position by** adds seconds to the position times. The logger uses the
+  PC's clock and the oximeter its own, so they can differ. Line up a clear event
+  that both recorded.
+* **Flip Left/Right** swaps LEFT and RIGHT only. A phone worn screen inward also
+  records lying on the back as STOMACH and the reverse; the switch doesn't correct
+  that, so wear it screen outward as described in the logger's README.
+
+The file, shift and flip are remembered per session.
+
+**Export for OSCAR (SomnoPose CSV)** writes the whole position recording to the
+`exports` folder next to `library.db`. In OSCAR-SQL, use **Data > Import Somnopose
+Data**. The columns are `Timestamp,Orientation,Inclination`: seconds since
+2001-01-01 UTC, then degrees as [SomnoPose defines
+them](http://www.proximalbox.com/somnopose/help/export.html) (orientation 0 face up,
+positive right, negative left; inclination 0 upright, 90 lying). The shift and flip
+are applied, so the times follow the oximeter's clock. OSCAR recognises a recording
+by its first second: after changing only the flip it skips the file as already
+imported, and after changing the shift it adds a second copy. Remove the earlier
+import first.
+
 ## Where the data goes
 
 `Documents\CMS50 Manager\library.db` holds a SQLite database with one row per

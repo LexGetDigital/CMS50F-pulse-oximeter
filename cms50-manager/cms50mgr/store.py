@@ -89,7 +89,21 @@ CREATE TABLE IF NOT EXISTS failed_downloads (
     checked_at    TEXT NOT NULL,
     PRIMARY KEY (device_id, start)
 );
+-- Choices made for a session's sleep-position recording. No row = the defaults.
+CREATE TABLE IF NOT EXISTS position_links (
+    session_id    INTEGER PRIMARY KEY,
+    path          TEXT,                   -- chosen by hand; NULL = match by time
+    offset_s      INTEGER NOT NULL,       -- added to the position times
+    flip          INTEGER NOT NULL        -- 1 = swap LEFT and RIGHT
+);
 """
+
+
+@dataclass(frozen=True)
+class PositionLink:
+    path: Optional[Path] = None
+    offset_s: int = 0
+    flip: bool = False
 
 
 class Library:
@@ -176,4 +190,15 @@ class Library:
 
     def delete(self, sid: int) -> None:
         self.db.execute("DELETE FROM sessions WHERE id=?", (sid,))
+        self.db.execute("DELETE FROM position_links WHERE session_id=?", (sid,))
+        self.db.commit()
+
+    def position_link(self, sid: int) -> PositionLink:
+        r = self.db.execute("SELECT path, offset_s, flip FROM position_links WHERE session_id=?",
+                            (sid,)).fetchone()
+        return PositionLink(Path(r[0]) if r[0] else None, r[1], bool(r[2])) if r else PositionLink()
+
+    def set_position_link(self, sid: int, link: PositionLink) -> None:
+        self.db.execute("INSERT OR REPLACE INTO position_links VALUES (?,?,?,?)",
+                        (sid, str(link.path) if link.path else None, link.offset_s, int(link.flip)))
         self.db.commit()
