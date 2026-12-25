@@ -143,9 +143,90 @@ session and 1 Hz SpO₂/pulse samples. To use a different file, pass
 .venv\Scripts\python -m cms50mgr report [ID…]    print the doctor report
 .venv\Scripts\python -m cms50mgr delete ID…     remove from the library (not the device)
 .venv\Scripts\python -m cms50mgr sync-clock     set the oximeter's clock to this PC
+.venv\Scripts\python -m cms50mgr query ...      read-only JSON queries
+.venv\Scripts\python -m cms50mgr mcp            MCP server for AI assistants
 ```
 
 Add `-v` to print the raw serial traffic, and `--port COM3` (or `--port /dev/ttyUSB0` on Linux) to skip auto-detection. On Linux, replace `.venv\Scripts\python` with `.venv/bin/python`.
+
+`query` and `mcp` are described in the next section.
+
+## AI assistants and scripts
+
+Seven read-only tools answer questions about the library. An AI assistant can use
+them through the MCP server, and scripts through the `query` command. Both give the
+same JSON, with the same numbers as the window.
+
+| Tool | Returns |
+|---|---|
+| `list_sessions` | sessions with ids and headline figures, optionally between two dates |
+| `get_session_summary` | metadata, statistics and main figures per posture of one session |
+| `get_posture_correlation` | time, SpO₂, dips, ODI and pulse per posture |
+| `get_desat_events` | dips with time, depth, lowest reading and posture; if there are more than `limit`, the deepest |
+| `slice_waveform` | second-by-second readings of a stretch, at most 600 rows per call |
+| `compare_sessions` | several sessions side by side, also per posture |
+| `generate_doctor_brief` | a Markdown summary to prepare for a doctor's visit |
+
+* **Privacy:** the tools run on your computer and open the library so that it can't be
+  changed. But an assistant sends what it reads to its AI provider, unless the model
+  runs locally. That includes session names and notes.
+* The assistant can misread numbers. They are personal self-tracking data, not a
+  diagnosis.
+* The posture comes from the paired position recording, with the shift and flip saved in
+  the window.
+* `--data-dir PATH` selects a folder with `library.db` and `positions`. Without it, the
+  usual library is used.
+
+### Query command
+
+```
+.venv/bin/python -m cms50mgr query --list                    all tools with their JSON Schemas
+.venv/bin/python -m cms50mgr query list_sessions --from-date 2025-01-01
+.venv/bin/python -m cms50mgr query get_desat_events --session-id 1 --min-drop 4 --posture BACK
+.venv/bin/python -m cms50mgr query slice_waveform --session-id 1 --start-s 3600 --end-s 3900 --step-s 5
+.venv/bin/python -m cms50mgr query compare_sessions --session-ids 1 2 3
+.venv/bin/python -m cms50mgr query get_session_summary --args '{"session_id": 1}'
+```
+
+Errors go to stderr, with exit code 1 (2 for a malformed command line).
+
+### MCP server
+
+`python -m cms50mgr mcp` speaks MCP over stdin and stdout; the client starts it. In the
+examples, replace `/path/to/cms50-manager` with the full path of this folder. On Windows
+the command is `C:\\path\\to\\cms50-manager\\.venv\\Scripts\\python.exe`, with doubled
+backslashes in JSON.
+
+**Claude Desktop** (Settings > Developer > Edit Config, `claude_desktop_config.json`) and
+**Cursor** (`~/.cursor/mcp.json`) use the same format. Restart the app afterwards.
+
+```json
+{
+  "mcpServers": {
+    "cms50": {
+      "command": "/path/to/cms50-manager/.venv/bin/python",
+      "args": ["-m", "cms50mgr", "mcp"],
+      "env": { "PYTHONPATH": "/path/to/cms50-manager" }
+    }
+  }
+}
+```
+
+For another library, use `"args": ["-m", "cms50mgr", "mcp", "--data-dir", "/path/to/folder"]`.
+
+**mcporter** reads the same JSON from `~/.mcporter/mcporter.json`. To check it:
+
+```bash
+mcporter list cms50
+mcporter call cms50.get_posture_correlation session_id=1
+```
+
+**OpenClaw** ignores `PYTHONPATH`, so set the working folder instead:
+
+```bash
+openclaw mcp set cms50 '{"command": "/path/to/cms50-manager/.venv/bin/python", "args": ["-m", "cms50mgr", "mcp"], "cwd": "/path/to/cms50-manager"}'
+openclaw mcp probe cms50
+```
 
 ## Notes
 

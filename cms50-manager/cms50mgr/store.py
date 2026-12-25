@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 
 Sample = tuple[int, int]  # (spo2 %, pulse bpm); (0, 0) = no reading
 
@@ -107,8 +108,15 @@ class PositionLink:
 
 
 class Library:
-    def __init__(self, path: Optional[Path] = None) -> None:
+    def __init__(self, path: Optional[Path] = None, read_only: bool = False) -> None:
+        """`read_only` opens an existing library so that SQLite itself refuses
+        every write; nothing is created or migrated."""
         self.path = Path(path) if path else default_library_path()
+        if read_only:
+            p = self.path.resolve().as_posix()
+            uri = "file://" + quote(p if p.startswith("/") else "/" + p, safe="/:") + "?mode=ro"
+            self.db = sqlite3.connect(uri, uri=True, check_same_thread=False)
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.path, check_same_thread=False)
         self.db.executescript(SCHEMA)
@@ -127,6 +135,11 @@ class Library:
     def list(self) -> list[Session]:
         rows = self.db.execute(f"SELECT {self._COLS} FROM sessions ORDER BY start DESC")
         return [self._row(r) for r in rows]
+
+    def starts(self) -> list[tuple[int, datetime]]:
+        """(id, start) of every session, newest first, without loading samples."""
+        return [(i, datetime.fromisoformat(t)) for i, t in
+                self.db.execute("SELECT id, start FROM sessions ORDER BY start DESC")]
 
     def get(self, sid: int) -> Session:
         r = self.db.execute(f"SELECT {self._COLS} FROM sessions WHERE id=?", (sid,)).fetchone()
@@ -194,6 +207,8 @@ class Library:
         self.db.commit()
 
     def position_link(self, sid: int) -> PositionLink:
+        if not self.db.execute("SELECT 1 FROM sqlite_master WHERE name='position_links'").fetchone():
+            return PositionLink()     # an older library, opened read-only
         r = self.db.execute("SELECT path, offset_s, flip FROM position_links WHERE session_id=?",
                             (sid,)).fetchone()
         return PositionLink(Path(r[0]) if r[0] else None, r[1], bool(r[2])) if r else PositionLink()

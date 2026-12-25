@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 
 from . import analysis
 from .analysis import Analysis, percent
+from .positions import PostureStats
 from .store import Session
 
 LIMITS = (
@@ -105,3 +106,44 @@ def report_text(items: list[tuple[Session, Analysis]]) -> str:
     blocks += [_recording(s, a) for s, a in items]
     blocks.append(["HOW THIS WAS MEASURED", analysis.DIP_DEFINITION + " " + LIMITS])
     return "\n\n".join("\n".join(b) for b in blocks) + "\n"
+
+
+POSITION_NOTE = (
+    "Sleep position comes from a phone worn on the chest, one reading per second. A dip counts "
+    "toward the position at the second it starts, and rates are per hour of usable readings in that "
+    "position, left out below one hour. With few dips, a difference between positions can be chance.")
+
+
+def _posture(p: PostureStats) -> str:
+    text = (f"{f'Position {p.posture}' if p.posture else 'No position reading'}: "
+            f"{_time(p.duration_s)} ({p.percent}% of the recording)")
+    if not p.valid_s:
+        return text + ", no usable oximeter readings"
+
+    def dips(n: int, rate: float | None) -> str:
+        return f"{n}" + (f" ({rate} per hour)" if rate is not None else "")
+
+    return (f"{text}. SpO2 average {p.spo2_mean}%, lowest {p.spo2_min}%, "
+            f"below 90% for {_time(p.below_90_s)}. Dips of 3 or more points: {dips(p.dips3, p.odi3)}, "
+            f"4 or more: {dips(p.dips4, p.odi4)}")
+
+
+def brief_markdown(items: list[tuple[Session, Analysis, list[PostureStats]]]) -> str:
+    """The report as Markdown, oldest recording first, with the figures per
+    sleep position where a position recording is paired."""
+    items = sorted(items, key=lambda t: t[0].start)
+    usable = [(s, a) for s, a, _ in items if a.stats.valid_s]
+    blocks = [_totals(usable)] if len(usable) > 1 else []
+    blocks += [_recording(s, a) + [_posture(p) for p in postures] for s, a, postures in items]
+    models = ", ".join(sorted({s.model for s, _, _ in items}))
+    out = ["# Overnight pulse oximetry: personal self-tracking summary",
+           "Recorded at home by the wearer to help prepare for a doctor's visit. "
+           "**This is not a diagnostic sleep study and not a diagnosis.**",
+           f"Oximeter: {models}, one reading per second. Recordings: {len(items)}."]
+    for title, *lines in blocks:
+        out += [f"## {title.capitalize() if title.isupper() else title}",
+                "\n".join(f"- {line}" for line in lines)]
+    out += ["## How this was measured", analysis.DIP_DEFINITION + " " + LIMITS]
+    if any(postures for _, _, postures in items):
+        out.append(POSITION_NOTE)
+    return "\n\n".join(out) + "\n"
