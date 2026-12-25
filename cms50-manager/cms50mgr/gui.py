@@ -10,15 +10,16 @@ import sys
 import threading
 import tkinter as tk
 import traceback
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from tkinter import filedialog, font as tkfont, messagebox, scrolledtext, simpledialog, ttk
 from typing import Callable, Optional
 
-from . import analysis, service
+from . import analysis, positions, service
 from .protocol import OximeterError, find_ports
 from .report import report_text
-from .store import Library, Session
+from .store import Library, PositionLink, Session
 
 SPO2_COLOR = "#2563eb"
 PULSE_COLOR = "#dc2626"
@@ -33,6 +34,12 @@ GAP_FILL = "#e5e7eb"       # no reading
 SEL_FILL = "#93c5fd"       # drag-to-zoom selection
 SEL_EDGE = "#1d4ed8"
 SMALL = ("Segoe UI", 8)
+# Fixed color per posture, checked for color-blind separation. Labels and the
+# summary table carry the same information, so color is never the only cue.
+POSTURE_COLORS = {"BACK": "#6a4ce2", "LEFT": "#ee7fac", "RIGHT": "#008a17",
+                  "STOMACH": "#f2a600", "UPRIGHT": "#6aabf1", "UNKNOWN": "#9ca3af"}
+POSTURE_INK = {"BACK": "white", "RIGHT": "white"}      # label on the color; black elsewhere
+NO_POSITION = "no position data"
 
 
 def _open_folder(path: Path) -> None:
@@ -53,8 +60,9 @@ class Chart(tk.Canvas):
     pans, double-click shows the whole night, and a click selects a dip.
     """
 
-    PAD_L, PAD_R, PAD_T, PAD_B, GAP = 48, 16, 20, 26, 20
+    PAD_L, PAD_R, PAD_T, PAD_B, GAP = 56, 16, 20, 26, 20
     MIN_VIEW_S = 60
+    STRIP_H, STRIP_GAP = 16, 6       # sleep-position strip under the pulse panel
 
     def __init__(self, master, on_change: Optional[Callable[[], None]] = None, **kw):
         super().__init__(master, background="white", highlightthickness=0, **kw)
@@ -62,6 +70,8 @@ class Chart(tk.Canvas):
         self.dips: list[analysis.Dip] = []
         self.o2: list[int] = []       # per second, 0 = no reading
         self.pulse: list[int] = []
+        self.postures: list[Optional[str]] = []      # per second; empty = no strip
+        self.posture_runs: list[tuple[int, int, str]] = []
         self.selected: Optional[int] = None
         self.v0, self.v1 = 0, 1
         self.on_change = on_change
@@ -87,9 +97,23 @@ class Chart(tk.Canvas):
         self.session = s
         self.dips = dips
         self.o2, self.pulse = analysis.valid_series(s) if s else ([], [])
+        self.postures, self.posture_runs = [], []
         self.selected = None
         self.v0, self.v1 = 0, max(1, len(self.o2))
         self._changed()
+
+    def show_postures(self, postures: list[Optional[str]]) -> None:
+        """Set the position strip (positions.align), keeping the zoom."""
+        self.postures = postures
+        self.posture_runs = []
+        for i, p in enumerate(postures):
+            if p is None:
+                continue
+            if self.posture_runs and self.posture_runs[-1][1:] == (i, p):
+                self.posture_runs[-1] = (self.posture_runs[-1][0], i + 1, p)
+            else:
+                self.posture_runs.append((i, i + 1, p))
+        self.redraw()
 
     def whole_night(self) -> None:
         if self.session:
@@ -123,11 +147,19 @@ class Chart(tk.Canvas):
     # ----- geometry -----
     def _panels(self):
         w, h = self.winfo_width(), self.winfo_height()
-        ph = (h - self.PAD_T - self.PAD_B - self.GAP) / 2
+        strip = self.STRIP_H + self.STRIP_GAP if self.postures else 0
+        ph = (h - self.PAD_T - self.PAD_B - self.GAP - strip) / 2
         x0, x1 = self.PAD_L, w - self.PAD_R
         top = (x0, self.PAD_T, x1, self.PAD_T + ph)
         bot = (x0, self.PAD_T + ph + self.GAP, x1, self.PAD_T + 2 * ph + self.GAP)
         return top, bot
+
+    def _strip(self):
+        """The position strip, or the bottom edge of the pulse panel without one."""
+        x0, _, x1, y1 = self._panels()[1]
+        if not self.postures:
+            return x0, y1, x1, y1
+        return x0, y1 + self.STRIP_GAP, x1, y1 + self.STRIP_GAP + self.STRIP_H
 
     def _x(self, i: float) -> float:
         top, _ = self._panels()
@@ -170,7 +202,8 @@ class Chart(tk.Canvas):
         self._panel(bot, p_lo, p_hi, self.pulse, PULSE_COLOR, "Pulse bpm")
         self._dip_details(top, o_lo, 100)
         self._pulse_markers(bot, p_lo, p_hi)
-        self._time_axis(bot)
+        self._posture_strip()
+        self._time_axis(self._strip())
         self._legend(top)
 
     def _span_x(self, a: int, b: int, box) -> Optional[tuple[float, float]]:
@@ -193,6 +226,22 @@ class Chart(tk.Canvas):
                 self.create_rectangle(xs[0], top[1], xs[1], top[3], outline=DIP_EDGE,
                                       width=1 if k == self.selected else 0,
                                       fill=DIP4_FILL if d.depth >= 4 else DIP3_FILL)
+
+    def _posture_strip(self) -> None:
+        if not self.postures:
+            return
+        x0, y0, x1, y1 = self._strip()
+        self.create_text(x0 - 6, (y0 + y1) / 2, text="Position", anchor="e", fill=AXIS, font=SMALL)
+        for a, b, p in self.posture_runs:
+            if b <= self.v0 or a >= self.v1:
+                continue
+            xa, xb = max(x0, self._x(a)), min(x1, self._x(b))
+            self.create_rectangle(xa, y0, max(xb, xa + 1), y1, width=0,
+                                  fill=POSTURE_COLORS[p], tags="posture")
+            if xb - xa >= 60:
+                self.create_text((xa + xb) / 2, (y0 + y1) / 2, text=p, font=SMALL,
+                                 fill=POSTURE_INK.get(p, "black"), tags="posture")
+        self.create_rectangle(x0, y0, x1, y1, outline=GRID)
 
     def _dip_details(self, box, lo, hi) -> None:
         """Baseline and lowest reading of each dip that is wide enough."""
@@ -376,13 +425,16 @@ class Chart(tk.Canvas):
         if not self.o2 or not (top[0] <= e.x <= top[2]):
             return
         i = min(len(self.o2) - 1, max(0, int(self._index_at(e.x))))
-        self.create_line(e.x, top[1], e.x, bot[3], fill=AXIS, dash=(2, 2), tags="hover")
+        self.create_line(e.x, top[1], e.x, self._strip()[3], fill=AXIS, dash=(2, 2), tags="hover")
         t = (self.session.start + timedelta(seconds=i)).strftime("%H:%M:%S")
         o, p = self.o2[i], self.pulse[i]
-        right = e.x > top[2] - 200
+        text = f"{t}   SpO₂ {o}%   pulse {p}" if o else f"{t}   no reading"
+        if self.postures:
+            text += f"   {self.postures[i] or NO_POSITION}"
+        right = e.x > top[2] - (330 if self.postures else 200)
         tid = self.create_text(e.x + (-6 if right else 6), (top[3] + bot[1]) / 2, tags="hover",
                                anchor="e" if right else "w", font=("Segoe UI", 9),
-                               text=f"{t}   SpO₂ {o}%   pulse {p}" if o else f"{t}   no reading")
+                               text=text)
         bb = self.bbox(tid)
         bg = self.create_rectangle(bb[0] - 3, bb[1], bb[2] + 3, bb[3], fill="white",
                                    outline=GRID, tags="hover")
@@ -423,6 +475,14 @@ def stats_text(s: Session, st: analysis.Stats) -> str:
     return "   •   ".join(parts)
 
 
+def posture_row(p: positions.PostureStats) -> tuple[str, ...]:
+    fd = analysis.fmt_duration
+    dash = lambda v, unit="": "–" if v is None else f"{v}{unit}"
+    return (p.posture or NO_POSITION, fd(p.duration_s), f"{p.percent}%", dash(p.spo2_mean, "%"),
+            dash(p.spo2_min, "%"), fd(p.below_90_s) if p.valid_s else "–",
+            f"{dash(p.odi3)} ({p.dips3})", f"{dash(p.odi4)} ({p.dips4})", dash(p.pulse_mean))
+
+
 class App:
     def __init__(self, root: tk.Tk, library_path: Optional[Path]) -> None:
         self.root = root
@@ -432,12 +492,15 @@ class App:
         self.events: "queue.Queue[Callable[[], None]]" = queue.Queue()
         self.sessions: dict[str, Session] = {}
         self.analyses: dict[int, analysis.Analysis] = {}   # by session id; samples never change
+        self.position_spans: dict = {}                     # cache for positions.find_match
+        self.position_files: dict = {}                     # the last file read, by path and mtime
+        self.recording: Optional[positions.Recording] = None   # paired with the shown session
         self._warned_untested = False
         root.report_callback_exception = self._callback_error
 
         root.title("CMS50 Manager")
-        root.geometry("1180x760")
-        root.minsize(900, 560)
+        root.geometry(f"1180x{max(680, min(900, root.winfo_screenheight() - 100))}")
+        root.minsize(900, 680)
         style = ttk.Style()
         if "vista" in style.theme_names():
             style.theme_use("vista")
@@ -466,6 +529,7 @@ class App:
         ttk.Label(nav, text="drag to zoom, right-drag to pan",
                   foreground=AXIS, font=SMALL).pack(side="right")
         self.chart = Chart(lower, on_change=self._on_chart_change, height=300)
+        self._build_position_panel(lower)
         self.chart.pack(fill="both", expand=True)
 
         self.refresh_ports()
@@ -538,6 +602,36 @@ class App:
             ttk.Button(row, text=text, command=cmd).pack(side="left", padx=(0, 4))
         ttk.Button(row, text="Open data folder",
                    command=lambda: _open_folder(self.lib.path.parent)).pack(side="right")
+
+    def _build_position_panel(self, parent):
+        box = ttk.LabelFrame(parent, text="Sleep position", padding=(6, 2, 6, 4))
+        box.pack(side="bottom", fill="x", pady=(4, 0))
+        row = ttk.Frame(box)
+        row.pack(fill="x")
+        self.btn_pos_file = ttk.Button(row, text="Choose position file…", command=self.choose_positions)
+        self.btn_pos_file.pack(side="left")
+        self.btn_pos_auto = ttk.Button(row, text="Match by time", command=self.auto_positions)
+        self.btn_pos_auto.pack(side="left", padx=(4, 10))
+        ttk.Label(row, text="Shift position by").pack(side="left")
+        self.offset_var = tk.StringVar(value="0")
+        self.offset_box = ttk.Spinbox(row, textvariable=self.offset_var, from_=-86400, to=86400,
+                                      width=7, command=self.apply_position_settings)
+        self.offset_box.pack(side="left", padx=4)
+        self.offset_box.bind("<Return>", lambda e: self.apply_position_settings())
+        self.offset_box.bind("<FocusOut>", lambda e: self.apply_position_settings())
+        ttk.Label(row, text="s").pack(side="left", padx=(0, 10))
+        self.flip_var = tk.BooleanVar()
+        self.flip_box = ttk.Checkbutton(row, text="Flip Left/Right (screen inward)",
+                                        variable=self.flip_var, command=self.apply_position_settings)
+        self.flip_box.pack(side="left")
+        self.btn_somnopose = ttk.Button(row, text="Export for OSCAR (SomnoPose CSV)",
+                                        command=self.export_somnopose)
+        self.btn_somnopose.pack(side="right")
+        self.position_var = tk.StringVar()
+        ttk.Label(box, textvariable=self.position_var, foreground=AXIS, font=SMALL).pack(
+            anchor="w", pady=(2, 0))
+        self.posture_table = ttk.Frame(box)
+        self.posture_table.pack(fill="x")
 
     # ---------- background work ----------
     def _callback_error(self, exc, value, tb):
@@ -735,6 +829,128 @@ class App:
         elif shown is None or shown.id != s.id:   # else keep the zoom, e.g. after a rename
             self.chart.show(s, self._analysis(s).dips)
         self.stats_var.set(stats_text(s, self._analysis(s).stats) if s else "")
+        self._load_positions()
+
+    # ---------- sleep position ----------
+    def _read_positions(self, path: Path) -> positions.Recording:
+        try:
+            key = path, path.stat().st_mtime_ns
+        except OSError as e:
+            raise positions.PositionError(f"Can't read {path}: {e.strerror}") from e
+        if key not in self.position_files:
+            self.position_files = {key: positions.read_positions(path)}
+        return self.position_files[key]
+
+    def _load_positions(self) -> None:
+        """Pair the shown session with its position file; update strip, table and buttons."""
+        s = self.chart.session
+        link = self.lib.position_link(s.id) if s else PositionLink()
+        self.offset_var.set(str(link.offset_s))
+        self.flip_var.set(link.flip)
+        self.recording = None
+        text = ""
+        postures: list[Optional[str]] = []
+        if s:
+            path = link.path or positions.find_match(
+                s, positions.positions_dir(self.lib.path), link.offset_s, self.position_spans)
+            if path is None:
+                text = f"No file in {positions.positions_dir(self.lib.path)} overlaps this recording."
+            else:
+                try:
+                    self.recording = self._read_positions(path)
+                except positions.PositionError as e:
+                    text = f"⚠ {e}"
+        if self.recording:
+            postures = positions.align(s, self.recording, link.offset_s, link.flip)
+            text = f"{path.name} ({'chosen by hand' if link.path else 'matched by time'})"
+            if self.recording.skipped:
+                text += f", {self.recording.skipped} unusable rows left out"
+            if not any(postures):
+                text = f"⚠ {text} has no positions during this recording."
+                postures = []
+            else:
+                text += (".  Dips count toward the posture they start in; rates are per hour of usable "
+                         "readings in that posture, shown from 1 hour.")
+        self.position_var.set(text)
+        self.chart.show_postures(postures)
+        self._fill_posture_table(positions.posture_stats(s, self._analysis(s).dips, postures)
+                                 if postures else [])
+        for w in (self.btn_pos_file, self.btn_pos_auto, self.offset_box, self.flip_box):
+            w["state"] = "normal" if s else "disabled"
+        self.btn_somnopose["state"] = "normal" if postures else "disabled"
+
+    def _fill_posture_table(self, stats: list[positions.PostureStats]) -> None:
+        for w in self.posture_table.winfo_children():
+            w.destroy()
+        self.posture_table.configure(height=1)     # an emptied frame keeps its old height
+        rows = [("Position", "Duration", "% of night", "Avg SpO₂", "Min SpO₂", "Time <90%",
+                 "ODI3/h (dips)", "ODI4/h (dips)", "Avg pulse")] if stats else []
+        rows += [posture_row(p) for p in stats]
+        for r, cells in enumerate(rows):
+            if r:
+                tk.Frame(self.posture_table, width=10, height=10, background=POSTURE_COLORS.get(
+                    stats[r - 1].posture, "white")).grid(row=r, column=0, padx=(0, 4))
+            for c, cell in enumerate(cells):
+                ttk.Label(self.posture_table, text=cell, font=("Segoe UI", 9),
+                          foreground=AXIS if r == 0 else "black").grid(
+                    row=r, column=c + 1, sticky="e" if c else "w", padx=(0, 22))
+
+    def _set_position_link(self, link: PositionLink) -> None:
+        s = self.chart.session
+        if s and link != self.lib.position_link(s.id):
+            self.lib.set_position_link(s.id, link)
+            self._load_positions()
+
+    def choose_positions(self):
+        s = self.chart.session
+        if not s:
+            return
+        folder = positions.positions_dir(self.lib.path)
+        path = filedialog.askopenfilename(
+            title="Choose a position recording", filetypes=[("Position recordings", "*.csv")],
+            initialdir=folder if folder.is_dir() else self.lib.path.parent)
+        if not path:
+            return
+        try:
+            self._read_positions(Path(path))
+        except positions.PositionError as e:
+            messagebox.showerror("CMS50 Manager", str(e))
+            return
+        self._set_position_link(replace(self.lib.position_link(s.id), path=Path(path)))
+
+    def auto_positions(self):
+        """Forget a file chosen by hand, and look again for one that matches."""
+        s = self.chart.session
+        if s:
+            self._set_position_link(replace(self.lib.position_link(s.id), path=None))
+            self._load_positions()
+
+    def apply_position_settings(self):
+        s = self.chart.session
+        if not s:
+            return
+        link = self.lib.position_link(s.id)
+        try:
+            offset = int(self.offset_var.get())
+        except ValueError:
+            self.offset_var.set(str(link.offset_s))
+            self.status_var.set("The position shift must be a whole number of seconds.")
+            return
+        self._set_position_link(replace(link, offset_s=offset, flip=self.flip_var.get()))
+
+    def export_somnopose(self):
+        """Write the paired position recording to the exports folder, without a dialog."""
+        s = self.chart.session
+        if not s or not self.recording:
+            return
+        link = self.lib.position_link(s.id)
+        folder = self.lib.path.parent / "exports"
+        folder.mkdir(exist_ok=True)
+        path = folder / positions.somnopose_filename(self.recording, link.offset_s)
+        n = positions.export_somnopose(self.recording, path, link.offset_s, link.flip)
+        text = f"Exported {n} positions to {path}"
+        self.status_var.set(text)
+        self.position_var.set(text)      # the status line has no room for the whole path
 
     def _on_chart_change(self):
         c = self.chart

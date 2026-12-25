@@ -30,6 +30,9 @@ can't be installed over the old one.
 4. Afterwards tap **STOP LOGGING**, plug the phone in and run
    `./pull_sessions.sh [DIR]`. The default is `~/Documents/CMS50 Manager/positions`.
 
+CMS50 Manager shows files in that folder next to the oximeter session they overlap,
+and exports them for OSCAR.
+
 Recordings are personal data. Keep them out of this repo.
 
 ## The CSV

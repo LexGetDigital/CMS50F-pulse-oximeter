@@ -10,6 +10,8 @@ from unittest import mock
 from cms50mgr import gui
 from cms50mgr.store import Library
 
+from test_positions import load_like_oscar, write as write_positions
+
 DIP = [94, 92, 90, 88, 87] + [86] * 20 + [88, 91, 94]
 O2 = ([96] * 600 + DIP) * 4 + [96] * 600 + [0] * 30 + [96] * 600
 
@@ -25,6 +27,12 @@ class Window(unittest.TestCase):
             lib.add("d", "CMS50F", datetime(2025, 1, 1, 23) + timedelta(days=day),
                     [(o, 60 if o else 0) for o in O2])
         lib.close()
+        cls.dir = Path(tmp.name)
+        (cls.dir / "positions").mkdir()
+        newest = datetime(2025, 1, 2, 23)              # only this session has positions
+        write_positions(cls.dir / "positions" / "pos.csv",
+                        ["BACK"] * 2000 + ["LEFT"] * (len(O2) - 2100),
+                        round(newest.timestamp() * 1000))
         try:
             cls.root = tk.Tk()
         except tk.TclError as e:
@@ -113,6 +121,86 @@ class Window(unittest.TestCase):
         self.assertEqual([w.title() for w in windows], ["Doctor report: 2 recordings"] * 2)
         for w in windows:
             w.destroy()
+
+    # ----- sleep position -----
+    def select(self, newest):
+        pick = max if newest else min
+        self.app.lib_tree.selection_set(pick(self.app.sessions, key=lambda i: self.app.sessions[i].start))
+        self.root.update()
+
+    def table(self):
+        return [w["text"] for w in self.app.posture_table.winfo_children() if isinstance(w, gui.ttk.Label)]
+
+    def reset_positions(self):
+        self.app.lib.set_position_link(self.chart.session.id, gui.PositionLink())
+        self.app._load_positions()
+
+    def test_position_strip_is_on_the_chart_time_axis(self):
+        self.select(newest=True)
+        c = self.chart
+        self.assertEqual(c.posture_runs, [(0, 2000, "BACK"), (2000, len(O2) - 100, "LEFT")])
+        for view in ((0, len(O2)), (1900, 2100)):
+            c._set_view(*view)
+            c.redraw()
+            boxes = [c.coords(i) for i in c.find_withtag("posture") if c.type(i) == "rectangle"]
+            self.assertAlmostEqual(boxes[0][2], c._x(2000), places=3)
+            self.assertAlmostEqual(boxes[1][0], c._x(2000), places=3)
+        for second, words in ((1950, "BACK"), (2050, "LEFT")):
+            c.event_generate("<Motion>", x=self.x(second), y=60)
+            self.assertIn(words, " ".join(c.itemcget(i, "text") for i in c.find_withtag("hover")
+                                          if c.type(i) == "text"))
+        self.assertIn("BACK", self.table())
+        self.assertIn(gui.NO_POSITION, self.table())
+
+    def test_session_without_positions(self):
+        self.select(newest=False)
+        self.assertEqual((self.chart.postures, self.table()), ([], []))
+        self.assertEqual(str(self.app.btn_somnopose["state"]), "disabled")
+        self.assertIn("No file in", self.app.position_var.get())
+
+    def test_shift_and_flip_are_applied_and_remembered(self):
+        self.select(newest=True)
+        self.addCleanup(self.reset_positions)
+        self.app.offset_var.set("-500")
+        self.app.apply_position_settings()
+        self.app.flip_box.invoke()
+        self.assertEqual(self.chart.posture_runs[:2], [(0, 1500, "BACK"), (1500, len(O2) - 600, "RIGHT")])
+        self.select(newest=False)
+        self.assertEqual((self.app.offset_var.get(), self.app.flip_var.get()), ("0", False))
+        self.select(newest=True)
+        self.assertEqual((self.app.offset_var.get(), self.app.flip_var.get()), ("-500", True))
+        self.app.offset_var.set("soon")
+        self.app.apply_position_settings()
+        self.assertEqual(self.app.offset_var.get(), "-500")
+
+    def test_choosing_a_file_by_hand(self):
+        self.select(newest=True)
+        self.addCleanup(self.reset_positions)
+        other = write_positions(self.dir / "other.csv", ["STOMACH"] * 900,
+                                round(self.chart.session.start.timestamp() * 1000))
+        with mock.patch.object(gui.filedialog, "askopenfilename", return_value=str(other)):
+            self.app.btn_pos_file.invoke()
+        self.assertEqual(self.chart.posture_runs, [(0, 900, "STOMACH")])
+        other.unlink()
+        self.app._load_positions()
+        self.assertIn("Can't read", self.app.position_var.get())
+        self.app.btn_pos_auto.invoke()
+        self.assertEqual(self.chart.posture_runs[0], (0, 2000, "BACK"))
+        bad = self.dir / "bad.csv"
+        bad.write_text("x")
+        with mock.patch.object(gui.filedialog, "askopenfilename", return_value=str(bad)), \
+                mock.patch.object(gui.messagebox, "showerror") as shown:
+            self.app.btn_pos_file.invoke()
+        self.assertIn("not a Position Logger file", shown.call_args[0][1])
+        self.assertEqual(self.chart.posture_runs[0], (0, 2000, "BACK"))
+
+    def test_one_click_somnopose_export(self):
+        self.select(newest=True)
+        self.app.btn_somnopose.invoke()
+        out, = (self.dir / "exports").glob("somnopose_*.csv")
+        (loaded,), dropped = load_like_oscar(out.read_text())
+        self.assertEqual((len(loaded), dropped), (len(O2) - 100, 0))
+        self.assertIn(str(out), self.app.status_var.get())
 
     def test_button_errors_are_shown(self):
         with mock.patch.object(gui.messagebox, "showerror") as shown, \
