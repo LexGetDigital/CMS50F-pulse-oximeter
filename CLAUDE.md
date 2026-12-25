@@ -62,6 +62,9 @@ cms50-manager/
     report.py           plain-text summary for a clinician
     positions.py        sleep-position CSVs: pairing, stats per posture, SomnoPose export
     service.py          device+library operations shared by CLI and GUI
+    agent_tools.py      read-only tools for AI assistants: one registry with JSON Schemas,
+                        used by the MCP server, `query` and any other front end
+    mcp_server.py       MCP over stdio (newline-delimited JSON-RPC, stdlib only)
     cli.py              argparse CLI; no subcommand = GUI
     gui.py              tkinter app; Chart is a hand-drawn Canvas (no matplotlib):
                         min/max binning, shaded dips and gaps, drag to zoom
@@ -70,6 +73,7 @@ cms50-manager/
   tests/test_analysis.py     statistics on synthetic traces
   tests/test_positions.py    position files, pairing, stats per posture, SomnoPose export
   tests/test_report.py       the clinician report, word for word
+  tests/test_agent_tools.py  agent tools, MCP server and `query` on a synthetic library
   tests/test_gui.py          the window on a synthetic library, off screen
 position-logger-android/    Android app: logs chest position at 1 Hz (no Gradle; see its README)
 tools/privacy_check.py      commit hook: blocks data files and real-data references
@@ -199,6 +203,17 @@ Be explicit:
 SleepyHead is GPLv3. `cms50mgr` is an **independent reimplementation** from
 protocol knowledge. Don't copy code from `sleepyhead/` into `cms50mgr`. Read
 it for facts, then write our own.
+
+## Agent tools (`cms50mgr/agent_tools.py`)
+
+* Add or change a tool only in `TOOLS`. Front ends call `call_tool` and take their
+  descriptions from `mcp_tool_specs` or `openai_tool_specs`.
+* Tools never write: `call_tool` opens the library with `read_only=True`.
+* Numbers come from `analysis.analyze` and `positions.posture_stats`, never from a
+  calculation of their own. Results state the definitions they depend on.
+* Keep results small enough for a model to read. Limits and skipped data are stated in
+  the result, never silent.
+* In `mcp_server.py`, stdout carries protocol messages only.
 
 ## Conventions
 

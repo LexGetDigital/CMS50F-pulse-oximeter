@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
-from . import analysis, service
+from . import agent_tools, analysis, service
 from .protocol import OximeterError, find_ports
 from .report import report_text
-from .store import Library
+from .store import Library, default_library_path
 
 
 def _print_device(info: service.DeviceInfo, lib: Library) -> None:
@@ -23,6 +24,51 @@ def _print_device(info: service.DeviceInfo, lib: Library) -> None:
         start = s.start.strftime("%Y-%m-%d %H:%M:%S") if s.start else "unknown time"
         print(f"  #{s.index + 1}  {start}  {analysis.fmt_duration(s.duration_s)}"
               f"{'' if st == 'new' else f'  [{st}]'}")
+
+
+def _add_query_parser(sub) -> None:
+    """`query`: one subcommand per agent tool, with flags made from its schema."""
+    q = sub.add_parser("query", help="read-only queries on the library, as JSON")
+    q.add_argument("--list", action="store_true", dest="list_tools",
+                   help="print every tool with its JSON Schema")
+    q.add_argument("--data-dir", type=Path, help="folder with library.db and positions/")
+    tools = q.add_subparsers(dest="tool", metavar="tool")
+    for tool in agent_tools.TOOLS.values():
+        text = tool.description.replace("%", "%%")      # argparse formats help texts
+        p = tools.add_parser(tool.name, help=text.split(". ")[0], description=text)
+        p.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS,
+                       help="folder with library.db and positions/")
+        p.add_argument("--args", dest="json_args", metavar="JSON",
+                       help="all arguments as one JSON object, instead of flags")
+        for name, schema in tool.parameters["properties"].items():
+            is_list = schema["type"] == "array"
+            kind = schema["items"]["type"] if is_list else schema["type"]
+            p.add_argument("--" + name.replace("_", "-"), dest="arg_" + name,
+                           type=int if kind == "integer" else str, nargs="+" if is_list else None,
+                           metavar=name.upper(), help=schema["description"].replace("%", "%%"))
+
+
+def _query(args: argparse.Namespace, library: Path) -> int:
+    if args.list_tools:
+        print(json.dumps({"tools": agent_tools.mcp_tool_specs()}, indent=2))
+        return 0
+    flags = {k[4:]: v for k, v in vars(args).items() if k.startswith("arg_") and v is not None}
+    try:
+        if not args.tool:
+            raise agent_tools.ToolError("Name a tool, or use --list to see them.")
+        if args.json_args is not None:
+            if flags:
+                raise agent_tools.ToolError("Use either --args or flags, not both.")
+            try:
+                flags = json.loads(args.json_args)
+            except ValueError as e:
+                raise agent_tools.ToolError(f"--args is not valid JSON: {e}") from e
+        result = agent_tools.call_tool(args.tool, flags, library)
+    except agent_tools.ToolError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -48,7 +94,19 @@ def main(argv: list[str] | None = None) -> int:
     rm = sub.add_parser("delete", help="delete sessions from the library")
     rm.add_argument("ids", nargs="+", type=int)
     sub.add_parser("sync-clock", help="set the oximeter clock to this PC's time")
+    mcp = sub.add_parser("mcp", help="serve the library to an MCP client over stdio (read-only)")
+    mcp.add_argument("--data-dir", type=Path, help="folder with library.db and positions/")
+    _add_query_parser(sub)
     args = ap.parse_args(argv)
+
+    if args.cmd in ("mcp", "query"):     # these never open the library for writing
+        if args.data_dir and args.library:
+            ap.error("use either --library or --data-dir, not both")
+        library = args.data_dir / "library.db" if args.data_dir else args.library or default_library_path()
+        if args.cmd == "query":
+            return _query(args, library)
+        from .mcp_server import run as run_mcp
+        return run_mcp(library)
 
     if args.cmd in (None, "gui"):
         from .gui import run
