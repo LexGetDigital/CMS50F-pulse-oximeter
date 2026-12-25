@@ -23,13 +23,14 @@ START_MS = round(START.timestamp() * 1000)
 DIP = [94, 92, 90, 88, 87] + [86] * 20 + [88, 91, 94]
 
 
-def row(ms, posture):
+def row(ms, posture, elapsed_ms=1):
     a = ",".join(f"{v:.4f}" for v in ACCEL[posture]) if posture else ",,"
-    return f"iso,{ms},1,1,{a},{posture},90"
+    return f"iso,{ms},1,{elapsed_ms},{a},{posture},90"
 
 
 def write(path, postures, start_ms=START_MS, extra=()):
-    lines = [HEADER] + [row(start_ms + 1000 * i, p) for i, p in enumerate(postures)] + list(extra)
+    lines = [HEADER] + [row(start_ms + 1000 * i, p, 3_600_000 + 1000 * i)
+                        for i, p in enumerate(postures)] + list(extra)
     path.write_text("\n".join(lines) + "\n")
     return path
 
@@ -102,6 +103,16 @@ class Reading(Temp):
         rec = positions.read_positions(write(self.dir / "p.csv", ["BACK"], extra=bad))
         self.assertEqual((len(rec.readings), rec.skipped), (1, 4))
 
+    def test_a_time_too_large_for_64_bits_is_a_damaged_row(self):
+        extremes = [2**63 - 1, -2**63]
+        path = write(self.dir / "p.csv", ["BACK"] * 900, extra=[
+            row(ms, "BACK") for ms in (2**63, -2**63 - 1, 10**30, "9" * 5000, *extremes)])
+        rec = positions.read_positions(path)
+        self.assertEqual((len(rec.readings), rec.skipped), (902, 4))
+        self.assertEqual(sorted(positions._posture_times(rec)[1])[::901], sorted(extremes))
+        self.assertEqual(positions.read_span(path), tuple(sorted(extremes)))
+        self.assertEqual(positions.find_match(session([96] * 900), self.dir), path)
+
     def test_unusable_files_say_why(self):
         other = self.dir / "other.csv"
         other.write_text("a,b\n1,2\n")
@@ -117,6 +128,81 @@ class Reading(Temp):
         path = write(self.dir / "p.csv", ["BACK"] * 5000)
         self.assertGreater(path.stat().st_size, 2 * positions.SPAN_BYTES)
         self.assertEqual(positions.read_span(path), (START_MS, START_MS + 4_999_000))
+
+
+class PhoneClock(Temp):
+    """What the file shows about the clock behind its times."""
+    BOOT = START_MS - 5 * 3_600_000
+
+    def warning(self, *rows, header=HEADER + ",sync_age_s"):
+        path = self.dir / "p.csv"
+        path.write_text("\n".join([header, *rows]) + "\n")
+        return positions.clock_warning(positions.read_positions(path))
+
+    def synced(self, i, age, error_ms=0, elapsed_ms=None):
+        """Row `i`, logged `age` seconds after a sync that left the clock `error_ms` ahead."""
+        ms = START_MS + 1000 * i
+        return f"{row(ms + error_ms, 'BACK', ms - self.BOOT if elapsed_ms is None else elapsed_ms)},{age}"
+
+    def test_a_recent_sync_is_no_reason_to_warn(self):
+        self.assertEqual(self.warning(self.synced(0, 60), self.synced(1, 24 * 3600 - 1)), "")
+
+    def test_an_old_sync(self):
+        text = self.warning(self.synced(0, 30 * 3600), self.synced(1, 30 * 3600 + 1))
+        self.assertIn("last synced 30 h earlier", text)
+        self.assertIn("Shift position by", text)
+
+    def test_files_without_the_sync_age_use_the_time_since_the_phone_started(self):
+        # A sync is lost in a restart, so it can't be older than that.
+        self.assertEqual(self.warning(row(START_MS, "BACK", 20 * 3_600_000), header=HEADER), "")
+        self.assertIn("possibly up to 50 h", self.warning(row(START_MS, "BACK", 50 * 3_600_000), header=HEADER))
+        # ... and the recorded age is used if there is one
+        self.assertEqual(self.warning(self.synced(0, 60, elapsed_ms=50 * 3_600_000)), "")
+
+    def test_stale_from_exactly_24_hours(self):
+        for age, stale in ((86399, False), (86400, True)):
+            self.assertEqual("last synced 24 h earlier" in self.warning(self.synced(0, age)), stale)
+            old_app = self.warning(row(START_MS, "BACK", age * 1000 + 999), header=HEADER)
+            self.assertEqual("possibly up to 24 h" in old_app, stale)
+
+    def test_rows_from_before_the_sync(self):
+        text = self.warning(*[f",,1,{i},0,0,9.8,BACK,90," for i in range(3)], self.synced(9, 1))
+        self.assertIn("3 rows have no PC time", text)
+
+    def test_a_sync_during_the_recording_shows_the_drift(self):
+        for error, words in ((3500, "3.5 s ahead"), (-2100, "2.1 s behind")):
+            self.assertIn(words, self.warning(self.synced(0, 60, error), self.synced(10, 70, error),
+                                              self.synced(20, 1), self.synced(30, 11)))
+        self.assertEqual(self.warning(self.synced(0, 60, 2000), self.synced(20, 1)), "")
+
+    def test_opposite_corrections_do_not_cancel_out(self):
+        for errors, words in (((0, 5000, 0), "5.0 s"), ((0, -5000, 0), "5.0 s"),
+                              ((0, 1000, 6000, 0), "6.0 s ahead")):
+            with self.subTest(errors):
+                text = self.warning(*[self.synced(10 * i, 1, e) for i, e in enumerate(errors)])
+                self.assertIn(f"a sync during the recording found the clock {words}", text)
+                self.assertNotIn("several syncs", text)
+
+    def test_small_corrections_add_up(self):
+        text = self.warning(*[self.synced(10 * i, 1, e) for i, e in enumerate((0, 1500, 3000, 1500, 0))])
+        self.assertIn("several syncs during the recording moved the clock over a range of 3.0 s", text)
+        self.assertNotIn("found the clock", text)
+        self.assertEqual(self.warning(*[self.synced(10 * i, 1, e) for i, e in enumerate((0, 1000, 2000, 0))]), "")
+
+    def test_clock_columns_out_of_range_are_ignored(self):
+        for bad in ("9" * 320, "9" * 5000, 2**63, -1, "-" + "9" * 320):
+            with self.subTest(str(bad)[:20]):
+                self.assertEqual(self.warning(self.synced(0, 60), self.synced(1, bad, elapsed_ms=bad),
+                                              self.synced(2, 62)), "")
+                rec = positions.read_positions(self.dir / "p.csv")
+                self.assertEqual(([r.posture for r in rec.readings], rec.skipped), (["BACK"] * 3, 0))
+                self.assertEqual((rec.clock.sync_age_s, rec.clock.drift_span_ms), (62, 0))
+        # the largest value that is accepted can be formatted, next to the lowest time
+        self.assertIn("Phone clock", self.warning(self.synced(0, 60), self.synced(
+            1, 2**63 - 1, elapsed_ms=2**63 - 1), row(-2**63, "BACK", 2**63 - 1) + ",1"))
+
+    def test_damaged_clock_columns_do_not_cost_the_reading(self):
+        self.assertEqual(self.warning(self.synced(0, "?", elapsed_ms="x")), "")
 
 
 class Pairing(Temp):

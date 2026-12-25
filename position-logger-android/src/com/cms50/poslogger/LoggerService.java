@@ -124,8 +124,9 @@ public class LoggerService extends Service implements SensorEventListener {
     private void writeRow() {
         long elapsed = SystemClock.elapsedRealtime();
         try {
-            write(Core.row(ClockSync.pcTime(this, elapsed), System.currentTimeMillis(),
-                    elapsed, latest, battery(this)));
+            ClockSync.Sync sync = ClockSync.last(this);
+            write(Core.row(sync == null ? null : sync.pcTime(elapsed), System.currentTimeMillis(),
+                    elapsed, latest, battery(this), sync == null ? null : sync.ageMs(elapsed)));
             latest = null;
             samples++;
             if (samples % SYNC_EVERY_ROWS == 0) out.getFD().sync();

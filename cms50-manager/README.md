@@ -63,6 +63,26 @@ the oximeter stops right after a recording starts (for example, it loses
 power): it still reports a full-length session, but almost all of it is blank.
 Selecting it and clicking **Download selected** checks it again.
 
+### Is the oximeter's clock right?
+
+The app can set the oximeter's clock but knows no command that reads it, so it can't measure the
+difference. After **Read oximeter** and **Download new**, a yellow bar appears when there is a
+reason to set the clock:
+
+* **Ahead:** a recording starts or ends at least 3 seconds in the future. The clock is ahead by
+  at least the time shown. An end in the future can also come from a recording that is still
+  running or was cut off, because the oximeter then reports a wrong length.
+* **Behind:** a recording made after the app set the clock has an earlier start time. The clock
+  may have been reset.
+* **Overdue:** this app set the clock more than 7 days ago, or never did.
+
+**No bar doesn't mean the clock is exact.** A few seconds' drift usually can't be seen from the
+recordings. **Sync oximeter clock** in the bar sets the clock at once, without asking again.
+It writes only to the oximeter the bar is about: the bar disappears when you select another port,
+and nothing is written if the connected oximeter or its recordings have changed since the reading.
+Check the result on the oximeter, because the app can't. Recordings made before keep their old
+start times. `device` and `download` on the command line print the same warning.
+
 ### Reading the chart
 
 * **Yellow bands** on the SpO₂ panel mark dips (definition below), pale for 3
@@ -98,6 +118,10 @@ least 10 minutes in total (half of a short session). For any other file, click
 * **Shift position by** adds seconds to the position times. The logger uses the
   PC's clock and the oximeter its own, so they can differ. Line up a clear event
   that both recorded.
+* **A warning about the phone's clock** appears if the file shows that it was synced 24 hours
+  before or longer, was found more than 2 seconds off by a sync during the recording, or wasn't
+  synced for part of it. Files from version 0.1 of the logger don't say when the clock was
+  synced. For those, the warning appears if the phone had been running for 24 hours or longer.
 * A session that starts in the hour repeated when the clocks go back in autumn could
   belong to either of the two hours. The one with more position readings is used, or
   the earlier one if they are equal.
@@ -309,7 +333,7 @@ openclaw mcp probe cms50
   download time as their start, a note saying so, and are recognised again by
   their content instead of their start time.
 * Start times come from the oximeter's clock, so use **Set oximeter clock**
-  if they look wrong.
+  if they look wrong. The app remembers in `library.db` when it did that.
 * The protocol notes are in `cms50mgr/protocol.py`. They were worked out from
   SleepyHead's CMS50F v3.7 loader, but this is an independent implementation.
 

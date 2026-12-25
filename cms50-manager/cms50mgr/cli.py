@@ -24,6 +24,13 @@ def _print_device(info: service.DeviceInfo, lib: Library) -> None:
         start = s.start.strftime("%Y-%m-%d %H:%M:%S") if s.start else "unknown time"
         print(f"  #{s.index + 1}  {start}  {analysis.fmt_duration(s.duration_s)}"
               f"{'' if st == 'new' else f'  [{st}]'}")
+    _print_clock_alert(info, lib)
+
+
+def _print_clock_alert(info: service.DeviceInfo, lib: Library) -> None:
+    alert = service.clock_status(info, lib).alert
+    if alert:
+        print(f"WARNING: {alert} 'sync-clock' sets it.", file=sys.stderr)
 
 
 def _add_query_parser(sub) -> None:
@@ -123,6 +130,7 @@ def main(argv: list[str] | None = None) -> int:
             info = service.read_device(args.port, args.debug)
             if not info.tested:
                 print(f"WARNING: {info.untested_warning}", file=sys.stderr)
+            _print_clock_alert(info, lib)
             if args.sessions:
                 idx = [n - 1 for n in args.sessions]
             else:
@@ -164,7 +172,7 @@ def main(argv: list[str] | None = None) -> int:
                 lib.delete(i)
                 print(f"deleted {i}")
         elif args.cmd == "sync-clock":
-            print(f"Sent {service.sync_clock(args.port):%Y-%m-%d %H:%M:%S}. Check the oximeter's clock.")
+            print(f"Sent {service.sync_clock(args.port, lib):%Y-%m-%d %H:%M:%S}. Check the oximeter's clock.")
     except (OximeterError, KeyError) as e:   # KeyError: no session with that id
         print(f"error: {e.args[0]}", file=sys.stderr)
         return 1

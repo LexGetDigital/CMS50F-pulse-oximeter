@@ -32,12 +32,13 @@ public class CommandReceiver extends BroadcastReceiver {
 
     private static String status(Context c) {
         long elapsed = SystemClock.elapsedRealtime();
-        Long pc = ClockSync.pcTime(c, elapsed);
+        ClockSync.Sync sync = ClockSync.last(c);
         return "recording=" + LoggerService.recording
                 + " samples=" + LoggerService.samples
                 + " file=" + LoggerService.file
                 + " elapsed_ms=" + elapsed
-                + " pc_epoch_ms=" + (pc == null ? "unsynced" : pc)
+                + " pc_epoch_ms=" + (sync == null ? "unsynced" : sync.pcTime(elapsed))
+                + " sync_age_ms=" + (sync == null ? "unsynced" : sync.ageMs(elapsed))
                 + " doze_exempt=" + LoggerService.dozeExempt(c)
                 + " error=" + LoggerService.error;
     }

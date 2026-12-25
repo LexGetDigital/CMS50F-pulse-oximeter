@@ -5,16 +5,17 @@ import csv
 import io
 import tempfile
 import unittest
-from datetime import datetime
+from dataclasses import replace
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
 from cms50mgr import analysis, cli, protocol, service
-from cms50mgr.store import Library
+from cms50mgr.store import ClockSet, Library
 from fakes import FakeOximeter, encode, make_session
 
 
-class Device(unittest.TestCase):
+class SimulatedDevice(unittest.TestCase):
     def setUp(self):
         self.t1 = datetime(2025, 3, 1, 22, 59, 0)
         self.t2 = datetime(2025, 3, 2, 1, 15, 30)
@@ -29,6 +30,8 @@ class Device(unittest.TestCase):
         self.lib = Library(Path(self.tmp.name) / "lib.db")
         self.addCleanup(self.lib.close)
 
+
+class Device(SimulatedDevice):
     def test_device_info(self):
         info = service.read_device("COMX")
         self.assertEqual(info.model, "CMS50F")
@@ -152,6 +155,121 @@ class Device(unittest.TestCase):
         pkts = list(r.feed(stream))
         self.assertEqual([p.full[2] for p in pkts], [3, 4])
 
+
+class OximeterClock(SimulatedDevice):
+    """The clock can't be read, so everything rests on the times of the recordings."""
+
+    def setUp(self):
+        super().setUp()
+        self.now = datetime(2025, 3, 2, 8, 0)
+        self.key = "0000108"
+
+    def set_on(self, when, *starts):
+        self.lib.record_clock_set(self.key, ClockSet(when, frozenset(starts)))
+
+    def check(self, *sessions, late_s=0):
+        """Status for recordings given as (start relative to the PC's time in s, length in s)."""
+        info = service.DeviceInfo("COMX", "CMS50F", "CONTEC", self.key, "user", [
+            protocol.DeviceSession(i, None if at is None else self.now + timedelta(seconds=at), length)
+            for i, (at, length) in enumerate(sessions)], self.now)
+        return service.clock_status(info, self.lib, self.now + timedelta(seconds=late_s))
+
+    def test_a_recording_that_ended_just_now_proves_nothing(self):
+        self.set_on(self.now - timedelta(days=1))
+        for sessions in ((), ((-3600, 3600),), ((-3600, 3602),), ((None, 99999),)):
+            st = self.check(*sessions)
+            self.assertEqual((st.drift_s, st.overdue, st.alert), (None, False, ""))
+
+    def test_an_end_in_the_future_may_be_a_wrong_length(self):
+        self.set_on(self.now - timedelta(days=1))
+        st = self.check((-80000, 3600), (-3600, 3603))
+        self.assertEqual((st.drift_s, st.from_length), (3, True))
+        self.assertIn("at least 0:00:03 ahead", st.alert)
+        self.assertIn("length may be wrong", st.alert)
+
+    def test_a_start_in_the_future_is_certain(self):
+        self.set_on(self.now - timedelta(days=1))
+        st = self.check((7200, 3600))
+        self.assertEqual((st.drift_s, st.from_length), (7200, False))
+        self.assertIn("at least 2:00:00 ahead", st.alert)
+
+    def test_a_failed_recording_counts_only_with_its_start(self):
+        self.set_on(self.now - timedelta(days=1))
+        for at, drift in ((-60, None), (60, 60)):
+            self.lib.mark_failed(self.key, self.now + timedelta(seconds=at), 30000, 4)
+            self.assertEqual(self.check((at, 30000)).drift_s, drift)
+
+    def test_a_new_recording_from_before_the_clock_was_set(self):
+        old = self.now - timedelta(days=20)
+        self.set_on(self.now - timedelta(days=1), old)
+        self.assertEqual(self.check((-20 * 86400, 3600)).alert, "")     # it was already there
+        st = self.check((-86400 - 60, 3600))
+        self.assertEqual(st.drift_s, -60)
+        self.assertIn("at least 0:01:00 behind", st.alert)
+
+    def test_old_evidence_is_dropped_once_the_clock_is_set(self):
+        self.assertEqual(self.check((7200, 3600)).drift_s, 7200)
+        self.set_on(self.now, self.now + timedelta(hours=2))
+        self.assertEqual(self.check((7200, 3600), late_s=5).alert, "")
+
+    def test_reminder_to_set_the_clock(self):
+        self.assertIn("never been set from this app", self.check().alert)
+        for age, overdue in ((timedelta(days=7), False), (timedelta(days=7, seconds=1), True),
+                             (timedelta(seconds=-1), True)):       # the PC's clock was changed
+            self.set_on(self.now - age)
+            st = self.check()
+            self.assertEqual((st.overdue, bool(st.alert)), (overdue, overdue))
+        self.assertIn("can't be read", st.alert)
+
+    def test_setting_the_clock_is_remembered_with_what_was_on_the_device(self):
+        sent = []
+        write = self.fake.write
+        self.fake.write = lambda pkt: (sent.append(bytes(pkt)), write(pkt))
+        before = datetime.now().replace(microsecond=0)
+        t = service.sync_clock("COMX", self.lib)
+        self.assertTrue(before <= t <= datetime.now())
+        self.assertEqual(self.lib.clock_set(self.key), ClockSet(t, frozenset([self.t1, self.t2])))
+        date, time = [p for p in sent if p[2] in (protocol.CMD_SET_DATE, protocol.CMD_SET_TIME)]
+        self.assertEqual([b & 0x7F for b in date[3:7]], [t.year // 100, t.year % 100, t.month, t.day])
+        self.assertEqual([b & 0x7F for b in time[3:6]], [t.hour, t.minute, t.second])
+        self.assertEqual(service.clock_status(service.read_device("COMX"), self.lib).alert, "")
+
+    def test_only_the_expected_oximeter_is_written_to(self):
+        sent = []
+        write = self.fake.write
+        self.fake.write = lambda pkt: (sent.append(pkt[2]), write(pkt))
+        info = service.read_device("COMX")
+        for change in ({"device_id": "other"}, {"device_id": ""}, {"model": "CMS50D"},
+                       {"sessions": info.sessions[:1]}):
+            with self.subTest(change), self.assertRaises(service.OximeterChanged):
+                service.sync_clock("COMX", self.lib, replace(info, **change))
+        self.assertFalse({protocol.CMD_SET_DATE, protocol.CMD_SET_TIME} & set(sent))
+        self.assertIsNone(self.lib.clock_set(self.key))
+        service.sync_clock("COMX", self.lib, info)
+        self.assertLess({protocol.CMD_SET_DATE, protocol.CMD_SET_TIME}, set(sent))
+
+    def test_a_failed_sync_is_not_remembered(self):
+        self.fake.silent = True
+        with self.assertRaises(protocol.OximeterError):
+            service.sync_clock("COMX", self.lib)
+        self.assertIsNone(self.lib.clock_set(self.key))
+
+    def test_reading_stamps_the_pc_time_and_never_writes(self):
+        sent = []
+        write = self.fake.write
+        self.fake.write = lambda pkt: (sent.append(pkt[2]), write(pkt))
+        before = datetime.now()
+        info = service.read_device("COMX")
+        self.assertTrue(before <= info.read_at <= datetime.now())
+        self.assertFalse({protocol.CMD_SET_DATE, protocol.CMD_SET_TIME} & set(sent))
+
+    def test_cli_warns(self):
+        self.fake.sessions = [(datetime.now().replace(microsecond=0) + timedelta(hours=5), make_session(90))]
+        for cmd in (["device"], ["download"]):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["--library", str(self.lib.path), "--port", "COMX", *cmd]), 0)
+            self.assertRegex(err.getvalue(), r"WARNING: .*at least [45]:\d\d:\d\d ahead.*sync-clock")
 
 if __name__ == "__main__":
     unittest.main()
