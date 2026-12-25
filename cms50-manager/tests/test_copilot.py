@@ -3,6 +3,7 @@ computer, with the real tools on a synthetic library."""
 
 import json
 import os
+import socket
 import stat
 import threading
 import time
@@ -19,6 +20,7 @@ from cms50mgr.copilot import (Cancelled, CopilotError, NothingToAsk, Settings, T
 from cms50mgr.store import Library, Session
 from test_agent_tools import Data
 
+REAL_CONNECT = socket.socket.connect
 NO_KEYS = {name: "" for name in copilot.KEY_VARIABLES}
 
 
@@ -239,6 +241,69 @@ class Client(Data):
         with mock.patch.object(copilot.urllib.request, "build_opener") as opener:
             self.fails("https://", ask, Settings("http://example.com/v1", "m", "k"), [], "Hi", self.path)
         opener.assert_not_called()
+
+    def resolve(self, *addresses, refuse=()):
+        """Every name leads to these addresses. Connections to them are recorded
+        and end up at the fake server, or fail for those in `refuse`."""
+        def getaddrinfo(host, port, *args, **kw):
+            return [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", (a, port, 0, 0)) if ":" in a else
+                    (socket.AF_INET, socket.SOCK_STREAM, 6, "", (a, port)) for a in addresses]
+
+        def connect(sock, address):
+            self.connected.append(address[0])
+            if address[0] in refuse:
+                raise ConnectionRefusedError("refused")
+            REAL_CONNECT(sock, self.server.http.server_address)
+        self.connected = []
+        for target, name, new in ((socket, "getaddrinfo", getaddrinfo), (socket.socket, "connect", connect)):
+            patch = mock.patch.object(target, name, new)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_plain_http_is_refused_if_the_name_leads_to_the_internet(self):
+        self.serve(says("ok"))
+        for address in ("64.70.19.33", "::ffff:64.70.19.33", "2606:4700::1111", "64:ff9b::4046:1321",
+                        "100.64.0.1", "224.0.0.1", "0.0.0.0"):
+            self.resolve(address)
+            for url in ("http://ws/v1", "http://sourdough.local:8000/v1", "http://localhost/v1"):
+                with self.subTest(address=address, url=url), mock.patch.object(socket, "socket") as opened:
+                    for settings in (make_settings(url, "m", "k"), Settings(url, "m", "k")):
+                        self.fails("https://", list_models, settings)
+                        self.fails("https://", ask, settings, [], "Hi", self.path)
+                    opened.assert_not_called()
+        self.assertEqual(self.server.requests, [])
+
+    def test_plain_http_works_if_the_name_leads_to_the_local_network(self):
+        self.serve(says("ok"))
+        for address in ("192.168.1.50", "10.0.0.5", "172.31.0.5", "169.254.1.1", "127.0.0.1"):
+            self.resolve(address)
+            for host in ("ws", "sourdough.local"):
+                reply = ask(make_settings(f"http://{host}:8000/v1", "m"), [], "Hi", self.path)
+                self.assertEqual(reply.text, "ok")
+                self.assertEqual(self.server.requests[-1][1]["Host"], f"{host}:8000")
+            self.assertEqual(self.connected, [address] * 2)
+        for address in ("::1", "fe80::1", "fd00::5", "::ffff:192.168.1.50"):
+            self.resolve(address, refuse=[address])
+            self.fails("Can't reach", list_models, make_settings("http://ws/v1"))
+            self.assertEqual(self.connected, [address])
+
+    def test_plain_http_uses_only_the_local_addresses_of_a_name(self):
+        self.serve(says("ok"))
+        self.resolve("64.70.19.33", "2606:4700::1111", "10.0.0.5", "192.168.1.50", refuse=["10.0.0.5"])
+        self.assertEqual(list_models(make_settings("http://ws/v1")), ["only-model"])
+        self.assertEqual(self.connected, ["10.0.0.5", "192.168.1.50"])
+        self.resolve()
+        self.fails("no address", list_models, make_settings("http://ws/v1"))
+
+    def test_settings_built_directly_are_checked_too(self):
+        with mock.patch.object(socket, "getaddrinfo") as resolver:
+            for url in ("http://example%2Ecom/v1", "https://example%2Ecom/v1", "http://example\uff0ecom/v1",
+                        "http://user@localhost/v1", "http://localhost/v1?a=b", "ftp://localhost/v1"):
+                with self.subTest(url=url):
+                    settings = Settings(url, "m", "k")
+                    self.fails("The base URL", list_models, settings)
+                    self.fails("The base URL", ask, settings, [], "Hi", self.path)
+        resolver.assert_not_called()
 
     def test_models_probe(self):
         self.serve(says("ok"), models=("b", "a"))

@@ -143,7 +143,8 @@ as `http://server.local:8000/v1`, OpenRouter (`https://openrouter.ai/api/v1`) an
   With a model on your own computer nothing leaves it. The panel shows where the server is and
   warns if it's on the internet.
 * **Encryption:** plain `http://` works only for this computer and your local network: private
-  and link-local addresses, `.local` names and names without a dot. On the network the panel
+  and link-local addresses, `.local` names and names without a dot. A name must also lead to such an
+  address: that is checked on every connection, before anything is sent. On the network the panel
   notes that the connection isn't encrypted. Any other address must start with `https://`.
 * **Changing the server** cancels a running question and starts a new conversation. The new
   address doesn't receive the earlier questions and answers.

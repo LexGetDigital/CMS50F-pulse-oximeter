@@ -118,7 +118,9 @@ class Settings:
 
     @property
     def place(self) -> str:
-        """Where the server is: "computer", "network" or "internet"."""
+        """Where the server is, going by its address as written: "computer",
+        "network" or "internet". What a name resolves to is checked when
+        connecting (_connect_locally)."""
         name = (urlsplit(self.base_url).hostname or "").lower()
         if name == "localhost":
             return "computer"
@@ -128,14 +130,18 @@ class Settings:
             # A bare number is an IPv4 address to the resolver, not the name of a computer.
             local = name.endswith(".local") or ("." not in name and not re.fullmatch(r"\d+|0x[\da-f]*", name))
             return "network" if local else "internet"
-        ip = getattr(ip, "ipv4_mapped", None) or ip
-        if ip.is_loopback:
-            return "computer"
-        return "network" if any(ip in net for net in LOCAL_NETWORKS) else "internet"
+        return _ip_place(ip)
 
     @property
     def encrypted(self) -> bool:
         return urlsplit(self.base_url).scheme == "https"
+
+
+def _ip_place(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str:
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    if ip.is_loopback:
+        return "computer"
+    return "network" if any(ip in net for net in LOCAL_NETWORKS) else "internet"
 
 
 def environment_key() -> tuple[str, str]:
@@ -147,6 +153,14 @@ def make_settings(base_url: str, model: str = "", api_key: str = "", use_env_key
                   key_origin: str = "") -> Settings:
     """Settings from typed text. Raises CopilotError if they can't work."""
     url = base_url.strip().rstrip("/").removesuffix("/chat/completions") or DEFAULT_URL
+    _check_url(url)
+    settings = Settings(url, model.strip(), api_key.strip(), use_env_key, key_origin)
+    _check_transport(settings)
+    _check_key(settings.api_key)
+    return settings
+
+
+def _check_url(url: str) -> None:
     try:
         parts = urlsplit(url)
         # Only plain host names: urllib decodes "%2E" and wide dots, so the address it
@@ -161,16 +175,16 @@ def make_settings(base_url: str, model: str = "", api_key: str = "", use_env_key
         raise CopilotError("The base URL must look like http://localhost:1234/v1.")
     if parts.username is not None or parts.query or parts.fragment:
         raise CopilotError("The base URL can't contain a user name, a ? or a #. Put a key in the API key field.")
-    settings = Settings(url, model.strip(), api_key.strip(), use_env_key, key_origin)
-    _check_transport(settings)
-    _check_key(settings.api_key)
-    return settings
 
 
 def _check_transport(settings: Settings) -> None:
     if settings.place == "internet" and not settings.encrypted:
-        raise CopilotError(f"{settings.host} is not on this computer or your local network, and http:// would send "
-                           "your recordings and API key there unencrypted. Use an https:// address.")
+        raise _unencrypted(settings.host)
+
+
+def _unencrypted(server: str) -> CopilotError:
+    return CopilotError(f"{server} is not on this computer or your local network, and http:// would send "
+                        "your recordings and API key there unencrypted. Use an https:// address.")
 
 
 def _check_key(key: str) -> None:
@@ -252,6 +266,40 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _connect_locally(host: str, port: int, timeout: float) -> socket.socket:
+    """A connection for http://, only ever to this computer or the local network.
+
+    A name says nothing about where it leads: a search domain or a public
+    top-level domain can answer for "server". So the name is resolved once, and
+    the addresses that were checked are the ones connected to. Public addresses
+    are skipped, because a computer on the local network can have one as well.
+    """
+    found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    local = [f for f in found if _ip_place(ipaddress.ip_address(f[4][0])) != "internet"]
+    if found and not local:
+        raise _unencrypted(f"{host} ({found[0][4][0]})")
+    error = OSError("the name has no address")
+    for family, kind, proto, _, address in local:
+        sock = None
+        try:
+            sock = socket.socket(family, kind, proto)
+            sock.settimeout(timeout)
+            sock.connect(address)
+            return sock
+        except OSError as e:
+            error = e
+            if sock:
+                sock.close()
+    raise error
+
+
+class _LocalHTTPConnection(http.client.HTTPConnection):
+    def connect(self) -> None:
+        # No tunnel to set up: http:// never goes through a proxy (see _opener).
+        self.sock = _connect_locally(self.host, self.port, self.timeout)
+        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+
 def _opener(token: Token, settings: Settings) -> urllib.request.OpenerDirector:
     def connection(base):
         class Connection(base):
@@ -264,7 +312,7 @@ def _opener(token: Token, settings: Settings) -> urllib.request.OpenerDirector:
 
     class Http(urllib.request.HTTPHandler):
         def http_open(self, req):
-            return self.do_open(connection(http.client.HTTPConnection), req)
+            return self.do_open(connection(_LocalHTTPConnection), req)
 
     class Https(urllib.request.HTTPSHandler):
         def https_open(self, req):
@@ -315,6 +363,7 @@ def _http_error(settings: Settings, status: int, detail: str) -> CopilotError:
 
 
 def _request(settings: Settings, path: str, payload: Optional[dict], timeout: float, token: Token) -> dict:
+    _check_url(settings.base_url)              # Settings can be built without make_settings
     _check_transport(settings)
     key = settings.key()
     _check_key(key)
