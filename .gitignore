@@ -45,3 +45,8 @@ deps/
 .idea/
 Thumbs.db
 desktop.ini
+
+# Android build outputs and signing keys
+*.apk
+*.keystore
+*.jks
