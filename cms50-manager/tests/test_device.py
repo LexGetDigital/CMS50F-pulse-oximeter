@@ -239,9 +239,10 @@ class OximeterClock(SimulatedDevice):
         write = self.fake.write
         self.fake.write = lambda pkt: (sent.append(pkt[2]), write(pkt))
         info = service.read_device("COMX")
-        for other in (replace(info, device_id="other"), replace(info, sessions=info.sessions[:1])):
-            with self.assertRaises(service.OximeterChanged):
-                service.sync_clock("COMX", self.lib, other)
+        for change in ({"device_id": "other"}, {"device_id": ""}, {"model": "CMS50D"},
+                       {"sessions": info.sessions[:1]}):
+            with self.subTest(change), self.assertRaises(service.OximeterChanged):
+                service.sync_clock("COMX", self.lib, replace(info, **change))
         self.assertFalse({protocol.CMD_SET_DATE, protocol.CMD_SET_TIME} & set(sent))
         self.assertIsNone(self.lib.clock_set(self.key))
         service.sync_clock("COMX", self.lib, info)

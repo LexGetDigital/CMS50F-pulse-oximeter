@@ -137,18 +137,18 @@ def sync_clock(port: Optional[str] = None, lib: Optional[Library] = None,
     """Set the oximeter's clock, and note it in `lib` for clock_status.
 
     With `expected`, raise OximeterChanged instead of writing unless the oximeter still
-    matches that reading. The recordings are compared too, because units of the same model
-    can report the same device ID."""
+    matches that reading. The device ID, the model and the recordings must each match,
+    because different units, even of different models, can report the same device ID."""
     with CMS50F(port) as d:
-        key = d.device_id() or d.model()
-        sessions = d.sessions()
-        if expected is not None and (key != expected.key or sessions != expected.sessions):
+        model, device_id, sessions = d.model(), d.device_id(), d.sessions()
+        if expected is not None and (device_id, model, sessions) != (
+                expected.device_id, expected.model, expected.sessions):
             raise OximeterChanged("The oximeter or its recordings have changed. Read it again.")
         starts = frozenset(s.start for s in sessions if s.start is not None)
         now = datetime.now().replace(microsecond=0)     # last, so the queries don't make it late
         d.sync_clock(now)
     if lib is not None:
-        lib.record_clock_set(key, ClockSet(now, starts))
+        lib.record_clock_set(device_id or model, ClockSet(now, starts))
     return now
 
 

@@ -438,6 +438,25 @@ class ClockBannerPorts(ClockBannerCase):
         self.assertIn("Clock not set", self.app.status_var.get())
         self.assertIsNone(self.app.lib.clock_set(self.app.info.key))
 
+    def test_another_model_with_the_same_id_and_no_recordings(self):
+        self.devices["COM1"] = FakeOximeter([])
+        self.read_port()
+        self.assertEqual((self.app.info.model, self.app.info.device_id), ("CMS50F", "0000108"))
+        self.assertIn("never been set", self.banner())
+        self.devices["COM1"] = FakeOximeter([])
+        self.devices["COM1"].model = b"CMS50D"
+        self.click()
+        self.assertEqual(self.written, [])
+        self.assertIsNone(self.banner())
+        self.assertIn("Clock not set", self.app.status_var.get())
+        self.assertIsNone(self.app.lib.clock_set("0000108"))
+        with mock.patch.object(gui.messagebox, "showwarning") as untested:
+            self.read_port()                    # the new one gets a banner of its own
+        untested.assert_called_once()
+        self.assertEqual((self.app.info.model, self.app.info.device_id), ("CMS50D", "0000108"))
+        self.click()
+        self.assertEqual(set(self.written), {"COM1"})
+
 
 class CopilotPanel(WindowCase):
     def setUp(self):
