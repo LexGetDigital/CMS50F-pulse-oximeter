@@ -142,12 +142,19 @@ as `http://server.local:8000/v1`, OpenRouter (`https://openrouter.ai/api/v1`) an
 * **Privacy:** the server receives what the model looks up, including session names and notes.
   With a model on your own computer nothing leaves it. The panel shows where the server is and
   warns if it's on the internet.
+* **Encryption:** plain `http://` works only for this computer and your local network: private
+  and link-local addresses, `.local` names and names without a dot. On the network the panel
+  notes that the connection isn't encrypted. Any other address must start with `https://`.
+* **Changing the server** cancels a running question and starts a new conversation. The new
+  address doesn't receive the earlier questions and answers.
 * **The answers can be wrong.** Check figures against the chart. The Copilot is meant for
   exploring your data and preparing a doctor's visit, not for a diagnosis or treatment.
 * The settings are in `copilot.json` next to `library.db`, with the API key in plain text. On
-  Linux and macOS only you can read the file. To keep the key out of it, leave the field empty
-  and set `CMS50_COPILOT_API_KEY` or `OMLX_API_KEY` in the environment. That key is then sent
-  to whichever server you entered. Conversations aren't saved.
+  Linux and macOS only you can read the file. To keep the key out of it, leave the field empty,
+  set `CMS50_COPILOT_API_KEY` or `OMLX_API_KEY` in the environment, and tick **If empty, send
+  this server the key from the environment**. Conversations aren't saved.
+* A key, and the permission to use the one from the environment, belong to one server (scheme,
+  host and port). Entering another server clears both.
 
 ## Where the data goes
 

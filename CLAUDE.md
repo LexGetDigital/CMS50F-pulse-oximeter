@@ -227,6 +227,10 @@ it for facts, then write our own.
   numbers) and the disclaimer in the panel stay.
 * `copilot.json` holds an API key: owner-only file, never logged, never in an error message.
   Redirects are refused, because they would carry the key and the readings elsewhere.
+* Credentials belong to one origin. `Settings` drops them when its address moves to another, and
+  the settings dialog clears its fields. A key from the environment needs the user's opt-in for
+  that server. A new base URL also cancels the running question and empties the history.
+* Plain `http://` is refused outside this computer and the local network (`_check_transport`).
 * The user must see where the data goes and whether an answer used any lookup.
 * Tests use the scripted `FakeServer`, never a real model or address.
 

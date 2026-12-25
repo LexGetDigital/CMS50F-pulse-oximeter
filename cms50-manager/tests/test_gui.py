@@ -280,6 +280,10 @@ class CopilotPanel(WindowCase):
         self.panel.entry.insert("1.0", text)
         self.panel.btn_send.invoke()
 
+    def select_session(self, iid):
+        self.app.lib_tree.selection_set(iid)
+        self.root.update()
+
     def link_texts(self):
         t = self.panel.text
         r = [str(i) for i in t.tag_ranges("time")]
@@ -312,8 +316,28 @@ class CopilotPanel(WindowCase):
             return ([w] if isinstance(w, tk.Label) else []) + [x for c in w.winfo_children() for x in labels(c)]
         label, = [w for w in labels(self.panel.frame) if w["text"] == DISCLAIMER]
         self.assertIn("Not a diagnosis", DISCLAIMER)
-        self.assertTrue(label.winfo_ismapped())
-        self.assertLessEqual(label.winfo_reqwidth(), label.winfo_width())      # on one line, not cut off
+        font, one_line = label["font"], label.winfo_reqheight()
+        self.addCleanup(label.configure, font=font)
+        for size in (8, 12, 18):                        # wider fonts or a higher DPI wrap instead of being cut off
+            label.configure(font=("Segoe UI", size))
+            self.root.update()
+            self.assertTrue(label.winfo_ismapped())
+            self.assertLessEqual(label.winfo_reqwidth(), label.winfo_width(), size)
+            self.assertLessEqual(label.winfo_reqheight(), label.winfo_height(), size)
+        self.assertGreater(label.winfo_height(), one_line)
+
+    def test_a_dated_range_links_to_one_session(self):
+        first, second = sorted(self.app.sessions, key=lambda i: self.app.sessions[i].start)
+        self.select_session(second)
+        for link in ("–", " to "):
+            self.serve(says(f"From 2025-01-01 23:10:00{link}23:11:00."))
+            self.panel.new_chat()
+            self.say("When?")
+            self.answered()
+            self.assertEqual(list(self.panel.links.values()), [(int(first), 600), (int(first), 660)])
+            self.click_link(1)
+            self.assertEqual((self.chart.session.id, self.chart.marked), (int(first), 660))
+            self.select_session(second)
 
     def test_times_in_an_answer_jump_to_the_chart(self):
         self.serve(calls(("get_desat_events", {"session_id": 2})),
@@ -467,6 +491,110 @@ class CopilotPanel(WindowCase):
         d.btn_test.invoke()
         self.wait(lambda: str(d.btn_test["state"]) == "normal")
         self.assertIn("other isn't one of them", d.result_var.get())
+
+    def run_test(self, dialog):
+        dialog.btn_test.invoke()
+        self.wait(lambda: dialog.token is None)
+
+    def test_a_key_stays_with_its_server_in_the_dialog(self):
+        a, b = FakeServer(self, says("a")), FakeServer(self, says("b"))
+        with mock.patch.dict(os.environ, {"OMLX_API_KEY": "env-a"}):
+            for key, use_env, header in (("key-a", False, "Bearer key-a"), ("", True, "Bearer env-a")):
+                self.panel.apply_settings(copilot.Settings(a.url, "m", key, use_env))
+                self.panel.open_settings()
+                d = self.panel.dialog
+                self.run_test(d)
+                self.assertEqual(a.requests[-1][1]["Authorization"], header)
+                d.url_var.set(b.url)
+                self.assertEqual((d.key_var.get(), d.env_var.get(), tuple(d.model_box["values"])), ("", False, ()))
+                self.run_test(d)                          # before saving
+                self.assertIn("lists 1 model", d.result_var.get())
+                d.url_var.set(a.url + "/")              # back: its own key again
+                self.assertEqual((d.key_var.get(), d.env_var.get()), (key, use_env))
+                d.url_var.set("")                       # nothing valid on the way
+                d.url_var.set(b.url)
+                d.btn_save.invoke()
+                self.say("Hello?")
+                self.answered()
+                self.assertEqual([h["Authorization"] for _, h, _ in b.requests], [None, None])
+                self.assertNotIn("key-a", self.panel.path.read_text())
+                b.requests.clear()
+
+    def test_another_server_gets_nothing_of_the_conversation(self):
+        a, b = FakeServer(self, says("Private answer.")), FakeServer(self, says("From B."))
+        self.panel.apply_settings(copilot.Settings(a.url, "m"))
+        self.say("Private question?")
+        self.answered()
+        self.panel.apply_settings(copilot.Settings(a.url, "other-model"))
+        self.assertEqual(len(self.panel.history), 2)    # the same server keeps it
+        self.panel.apply_settings(copilot.Settings(b.url, "m"))
+        self.assertEqual(self.panel.history, [])
+        self.assertIn("New conversation", self.shown())
+        self.say("New question?")
+        self.answered()
+        sent, = b.chats
+        self.assertEqual([m["role"] for m in sent["messages"]], ["system", "user"])
+        self.assertNotIn("Private", str(sent))
+
+    def test_changing_the_server_cancels_a_running_question(self):
+        arrived, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        a = FakeServer(self, lambda body: (arrived.set(), release.wait(20)) and says("late answer"))
+        b = FakeServer(self, says("From B."))
+        self.panel.apply_settings(copilot.Settings(a.url, "m"))
+        self.say("Private question?")
+        self.wait(arrived.is_set)
+        token = self.panel.token
+        self.panel.apply_settings(copilot.Settings(b.url, "m"))
+        self.assertTrue(token.cancelled)
+        self.assertIsNone(self.panel.token)
+        # An answer that was already queued when the server changed:
+        self.panel._answered(token, "Private question?", copilot.Reply("late answer", "m", [], []), None)
+        release.set()
+        self.say("New question?")
+        self.answered()
+        self.assertNotIn("late answer", self.shown())
+        self.assertNotIn("Private", str(b.chats))
+        self.assertEqual(len(self.panel.history), 2)
+
+    def test_editing_the_address_drops_a_running_test(self):
+        arrived, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def slow(settings, token):                      # finishes although it was cancelled
+            arrived.set()
+            release.wait(20)
+            return ["stale-model"]
+        self.panel.open_settings()
+        d = self.panel.dialog
+        with mock.patch.object(copilot, "list_models", slow):
+            d.btn_test.invoke()
+            self.wait(arrived.is_set)
+            token = d.token
+            d.url_var.set("http://localhost:9/v1")
+            self.assertTrue(token.cancelled)
+            self.assertEqual(str(d.btn_test["state"]), "normal")
+            with mock.patch.object(d, "_tested", wraps=d._tested) as finished:
+                release.set()
+                self.wait(lambda: finished.called)
+        self.assertEqual((tuple(d.model_box["values"]), d.model_var.get(), d.result_var.get()), ((), "", ""))
+
+    def test_unencrypted_addresses(self):
+        self.panel.open_settings()
+        d = self.panel.dialog
+        d.url_var.set("http://example.com/v1")
+        for button in (d.btn_test, d.btn_save):
+            d.result_var.set("")
+            button.invoke()
+            self.assertIn("Use an https:// address", d.result_var.get())
+        self.assertFalse(self.panel.path.exists())
+        self.assertEqual(d.notice_var.get(), "")
+        d.url_var.set("http://sourdough.local:8000/v1")
+        self.assertIn("Not encrypted", d.notice_var.get())
+        d.btn_save.invoke()                             # a notice, not an obstacle
+        self.assertIn("Not encrypted", self.panel.server_var.get())
+        self.panel.apply_settings(copilot.Settings("https://sourdough.local:8000/v1"))
+        self.assertNotIn("Not encrypted", self.panel.server_var.get())
 
     def test_an_internet_address_is_pointed_out(self):
         self.panel.apply_settings(copilot.Settings("https://openrouter.ai/api/v1", "m"))

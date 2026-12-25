@@ -7,7 +7,8 @@ import stat
 import threading
 import time
 import unittest
-from datetime import datetime
+from dataclasses import replace
+from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -197,18 +198,47 @@ class Client(Data):
 
     # ----- key and model -----
     def test_key_header(self):
-        def sent(key=""):
+        def sent(key="", use_env_key=True):
             self.serve(says("ok"))
-            self.ask(key=key)
+            ask(make_settings(self.server.url, "m", key, use_env_key), [], "Hi", self.path)
             return self.server.requests[0][1]["Authorization"]
         self.assertIsNone(sent())
         with mock.patch.dict(os.environ, {"OMLX_API_KEY": "second"}):
+            self.assertIsNone(sent(use_env_key=False))
             self.assertEqual(sent(), "Bearer second")
             with mock.patch.dict(os.environ, {"CMS50_COPILOT_API_KEY": "first"}):
                 self.assertEqual(sent(), "Bearer first")
                 self.assertEqual(sent("saved"), "Bearer saved")
         with mock.patch.dict(os.environ, {"OMLX_API_KEY": "two\nlines"}):
-            self.assertNotIn("lines", self.fails("API key contains", self.ask))
+            self.assertNotIn("lines", self.fails("API key contains", list_models,
+                                                 make_settings(self.server.url, use_env_key=True)))
+
+    def test_a_key_never_reaches_another_server(self):
+        a, b = FakeServer(self, says("a")), FakeServer(self, says("b"))
+        path = copilot.config_path(self.path)
+        with mock.patch.dict(os.environ, {"OMLX_API_KEY": "env-a"}):
+            for saved, header in ((make_settings(a.url, "m", "key-a"), "Bearer key-a"),
+                                  (make_settings(a.url, "m", use_env_key=True), "Bearer env-a")):
+                save_settings(path, saved)
+                data = json.loads(path.read_text())
+                path.write_text(json.dumps({**data, "base_url": b.url}))        # edited by hand
+                for settings in (saved, load_settings(path), replace(saved, base_url=b.url)):
+                    list_models(settings)
+                    ask(settings, [], "Hi", self.path)
+                self.assertEqual([h["Authorization"] for _, h, _ in a.requests], [header] * 2)
+                self.assertEqual([h["Authorization"] for _, h, _ in b.requests], [None] * 4)
+                a.requests.clear()
+                b.requests.clear()
+
+    def test_an_unused_environment_key_is_mentioned(self):
+        self.serve((401, {"error": {"message": "no"}}))
+        with mock.patch.dict(os.environ, {"OMLX_API_KEY": "from-env"}):
+            self.assertNotIn("from-env", self.fails("OMLX_API_KEY is set, but its use isn't allowed", self.ask))
+
+    def test_plain_http_to_the_internet_is_never_sent(self):
+        with mock.patch.object(copilot.urllib.request, "build_opener") as opener:
+            self.fails("https://", ask, Settings("http://example.com/v1", "m", "k"), [], "Hi", self.path)
+        opener.assert_not_called()
 
     def test_models_probe(self):
         self.serve(says("ok"), models=("b", "a"))
@@ -326,19 +356,21 @@ class SettingsFile(Data):
     def test_a_key_from_the_environment_is_not_saved(self):
         path = copilot.config_path(self.path)
         with mock.patch.dict(os.environ, {**NO_KEYS, "OMLX_API_KEY": "from-env"}):
-            settings = make_settings("", "m")
+            settings = make_settings("", "m", use_env_key=True)
             self.assertEqual((settings.base_url, settings.key()), (copilot.DEFAULT_URL, "from-env"))
             save_settings(path, settings)
+            self.assertEqual(load_settings(path).key(), "from-env")
         self.assertNotIn("from-env", path.read_text())
 
     def test_unusable_files_and_addresses(self):
         path = copilot.config_path(self.path)
-        for text in ("{oops", "[]", '{"model": 5}', '{"base_url": "file:///etc/passwd"}'):
+        for text in ("{oops", "[]", '{"model": 5}', '{"use_env_key": "yes"}', '{"base_url": "file:///etc/passwd"}'):
             path.write_text(text)
             with self.assertRaises(CopilotError):
                 load_settings(path)
         for url in ("localhost:1234/v1", "file:///x", "http://", "http://a b/v1", "http://u:p@host/v1",
-                    "http://host:port/v1", "http://host/v1?key=1"):
+                    "http://host:port/v1", "http://host/v1?key=1", "http://example%2Ecom/v1",
+                    "http://example\uff0ecom/v1", "http://[::1]example.com/v1", "http://[local]/v1"):
             with self.assertRaises(CopilotError, msg=url):
                 make_settings(url)
 
@@ -346,8 +378,28 @@ class SettingsFile(Data):
         for url, place in (("http://localhost:1/v1", "computer"), ("http://127.0.0.1/v1", "computer"),
                            ("http://[::1]:1/v1", "computer"), ("http://server.local:8000/v1", "network"),
                            ("http://192.168.1.5/v1", "network"), ("http://nas:1/v1", "network"),
-                           ("https://openrouter.ai/api/v1", "internet"), ("http://8.8.8.8/v1", "internet")):
+                           ("https://openrouter.ai/api/v1", "internet"), ("https://8.8.8.8/v1", "internet")):
             self.assertEqual(make_settings(url).place, place, url)
+
+    def test_plain_http_only_on_this_computer_and_the_local_network(self):
+        for host in ("localhost", "127.0.0.1", "[::1]", "[::ffff:127.0.0.1]", "sourdough.local", "nas", "10.1.2.3",
+                     "172.16.0.1", "172.31.255.1", "192.168.1.5", "169.254.1.1", "[fd00::1]", "[fe80::1]"):
+            self.assertNotEqual(make_settings(f"http://{host}:8000/v1").place, "internet", host)
+        for host in ("example.com", "8.8.8.8", "172.32.0.1", "192.0.2.1", "[2001:4860:4860::8888]",
+                     "[::ffff:8.8.8.8]", "sourdough.local.example.com", "10.0.0.1.example.com",
+                     "134744072", "0x08080808", "127.1"):
+            with self.assertRaisesRegex(CopilotError, "Use an https://", msg=host):
+                make_settings(f"http://{host}:8000/v1")
+            self.assertEqual(make_settings(f"https://{host}:8000/v1").place, "internet", host)
+
+    def test_origin(self):
+        for url, origin in (("HTTPS://Example.com/v1", "https://example.com:443"),
+                            ("https://example.com:443/other", "https://example.com:443"),
+                            ("https://example.com:8443/v1", "https://example.com:8443"),
+                            ("http://nas/v1", "http://nas:80"), ("http://[0:0::1]:5/v1", "http://[::1]:5")):
+            self.assertEqual(make_settings(url).origin, origin, url)
+        kept = replace(make_settings("https://example.com/v1", "m", "k"), base_url="https://EXAMPLE.com:443/v2")
+        self.assertEqual(kept.key(), "k")
 
 
 class Prompts(Data):
@@ -422,6 +474,20 @@ class Times(unittest.TestCase):
     def test_ranges_and_punctuation(self):
         self.assertEqual([t for t, _ in self.found("(23:15:18–23:16:00), 23:17:00-23:18:00. At 23:19:00.")],
                          ["23:15:18", "23:16:00", "23:17:00", "23:18:00", "23:19:00"])
+
+    def test_the_end_of_a_range_inherits_the_date(self):
+        def days(text):
+            return [r.day and r.day.day for r in find_times(text)]
+        for link in ("–", "-", " — ", " to ", " until ", " and "):
+            self.assertEqual(days(f"2025-01-01 23:10:00{link}23:11:00"), [1, 1], link)
+        self.assertEqual(days("2025-01-01 11:10 p.m. to 11:20 p.m."), [1, 1])
+        self.assertEqual(days("2025-01-01 23:50:00–00:10:00"), [1, 2])                  # past midnight
+        self.assertEqual(days("2025-01-01 23:10:18–23:10"), [1, 1])                     # the same minute
+        self.assertEqual(days("2025-01-01 23:10:00–2025-01-02 23:11:00"), [1, 2])
+        for text in ("2025-01-01 23:10:00. Tonight, 23:11:00", "2025-01-01 23:10:00, 23:11:00"):
+            self.assertEqual(days(text), [1, None], text)
+        self.assertEqual(find_times("9999-12-31 23:10:00–00:10:00")[0].day, date.max)
+        self.assertEqual(self.found("23:15:18–23:16:18"), [("23:15:18", 300), ("23:16:18", 360)])
 
     def test_what_is_not_a_time(self):
         for text in ("0:00:45", "7:12", "25:00:00", "23:61", "123:15:18", "23:15:180", "2025-13-01 23:15", "96%",

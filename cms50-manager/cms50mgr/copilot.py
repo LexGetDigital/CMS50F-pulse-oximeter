@@ -31,7 +31,9 @@ from .store import Session
 
 CONFIG_NAME = "copilot.json"
 DEFAULT_URL = "http://localhost:1234/v1"
-KEY_VARIABLES = ("CMS50_COPILOT_API_KEY", "OMLX_API_KEY")   # used in this order if no key is saved
+KEY_VARIABLES = ("CMS50_COPILOT_API_KEY", "OMLX_API_KEY")   # in this order, if no key is saved and the user allows it
+LOCAL_NETWORKS = [ipaddress.ip_network(n) for n in (          # private and link-local; not all of is_private
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10")]
 MAX_TOOL_TURNS = 6           # rounds of tool calls per question
 MAX_CALLS_PER_TURN = 8
 KEEP_EXCHANGES = 6           # earlier questions and answers sent along with a new one
@@ -79,13 +81,36 @@ class Cancelled(Exception):
 # ---------- settings ----------
 @dataclass(frozen=True)
 class Settings:
+    """A server, and the credentials for that server alone. They're bound to its
+    origin: a copy with an address elsewhere (dataclasses.replace, or an edited
+    file) loses them. make_settings starts from typed text."""
     base_url: str = DEFAULT_URL
     model: str = ""
     api_key: str = field(default="", repr=False)     # kept out of tracebacks and logs
+    use_env_key: bool = False                        # may this server get the key from the environment?
+    key_origin: str = ""                             # the server that both belong to; "" means this one
+
+    def __post_init__(self) -> None:
+        if self.key_origin and self.key_origin != self.origin:
+            object.__setattr__(self, "api_key", "")
+            object.__setattr__(self, "use_env_key", False)
+        object.__setattr__(self, "key_origin", self.origin)
 
     def key(self) -> str:
-        """The saved key, or the one from the environment."""
-        return self.api_key or next((v for n in KEY_VARIABLES if (v := os.environ.get(n, "").strip())), "")
+        """The saved key, or the one from the environment if the user allowed it for this server."""
+        return self.api_key or (environment_key()[1] if self.use_env_key else "")
+
+    @property
+    def origin(self) -> str:
+        """scheme://host:port, the same for every spelling of an address."""
+        parts = urlsplit(self.base_url)
+        name = (parts.hostname or "").lower()
+        try:
+            name = str(ipaddress.ip_address(name))
+        except ValueError:
+            pass
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        return f"{parts.scheme}://{f'[{name}]' if ':' in name else name}:{port}"
 
     @property
     def host(self) -> str:
@@ -100,25 +125,52 @@ class Settings:
         try:
             ip = ipaddress.ip_address(name)
         except ValueError:
-            return "network" if name.endswith(".local") or "." not in name else "internet"
-        return "computer" if ip.is_loopback else "network" if ip.is_private else "internet"
+            # A bare number is an IPv4 address to the resolver, not the name of a computer.
+            local = name.endswith(".local") or ("." not in name and not re.fullmatch(r"\d+|0x[\da-f]*", name))
+            return "network" if local else "internet"
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        if ip.is_loopback:
+            return "computer"
+        return "network" if any(ip in net for net in LOCAL_NETWORKS) else "internet"
+
+    @property
+    def encrypted(self) -> bool:
+        return urlsplit(self.base_url).scheme == "https"
 
 
-def make_settings(base_url: str, model: str = "", api_key: str = "") -> Settings:
+def environment_key() -> tuple[str, str]:
+    """(variable, key) of the first key set in the environment, or two empty strings."""
+    return next(((n, v) for n in KEY_VARIABLES if (v := os.environ.get(n, "").strip())), ("", ""))
+
+
+def make_settings(base_url: str, model: str = "", api_key: str = "", use_env_key: bool = False,
+                  key_origin: str = "") -> Settings:
     """Settings from typed text. Raises CopilotError if they can't work."""
     url = base_url.strip().rstrip("/").removesuffix("/chat/completions") or DEFAULT_URL
     try:
         parts = urlsplit(url)
-        valid = parts.scheme in ("http", "https") and parts.hostname and (parts.port or 1)
+        # Only plain host names: urllib decodes "%2E" and wide dots, so the address it
+        # connects to would differ from the one judged by Settings.place.
+        valid = (parts.scheme in ("http", "https") and parts.hostname and (parts.port or 1)
+                 and re.fullmatch(r"([A-Za-z0-9._-]+|\[[^\[\]]+\])(:\d*)?", parts.netloc.rpartition("@")[2]))
+        if valid and ":" in parts.hostname:
+            ipaddress.ip_address(parts.hostname)
     except ValueError:
         valid = False
     if not valid or re.search(r"\s", url):
         raise CopilotError("The base URL must look like http://localhost:1234/v1.")
     if parts.username is not None or parts.query or parts.fragment:
         raise CopilotError("The base URL can't contain a user name, a ? or a #. Put a key in the API key field.")
-    settings = Settings(url, model.strip(), api_key.strip())
+    settings = Settings(url, model.strip(), api_key.strip(), use_env_key, key_origin)
+    _check_transport(settings)
     _check_key(settings.api_key)
     return settings
+
+
+def _check_transport(settings: Settings) -> None:
+    if settings.place == "internet" and not settings.encrypted:
+        raise CopilotError(f"{settings.host} is not on this computer or your local network, and http:// would send "
+                           "your recordings and API key there unencrypted. Use an https:// address.")
 
 
 def _check_key(key: str) -> None:
@@ -139,10 +191,12 @@ def load_settings(path: Path) -> Settings:
         return Settings()
     except (OSError, ValueError) as e:
         raise CopilotError(f"Can't read {path}: {type(e).__name__}. Using the default settings.") from None
-    values = [data.get(k, "") for k in ("base_url", "model", "api_key")] if isinstance(data, dict) else [None]
-    if not all(isinstance(v, str) for v in values):
+    data = data if isinstance(data, dict) else {"base_url": None}
+    values = {k: data.get(k, "") for k in ("base_url", "model", "api_key", "key_origin")}
+    use_env_key = data.get("use_env_key", False)
+    if not all(isinstance(v, str) for v in values.values()) or not isinstance(use_env_key, bool):
         raise CopilotError(f"{path} doesn't hold Copilot settings. Using the default settings.")
-    return make_settings(*values)
+    return make_settings(use_env_key=use_env_key, **values)
 
 
 def save_settings(path: Path, settings: Settings) -> None:
@@ -241,8 +295,11 @@ def _detail(body: bytes, key: str) -> str:
 def _http_error(settings: Settings, status: int, detail: str) -> CopilotError:
     said = f" The server said: {detail}" if detail else ""
     if status in (401, 403):
-        return CopilotError((f"{settings.host} refused the API key." if settings.key() else
-                             f"{settings.host} needs an API key. Add it in Copilot Settings.") + said)
+        if settings.key():
+            return CopilotError(f"{settings.host} refused the API key." + said)
+        variable = environment_key()[0]
+        unused = f" {variable} is set, but its use isn't allowed for this server." if variable else ""
+        return CopilotError(f"{settings.host} needs an API key. Add it in Copilot Settings.{unused}{said}")
     if 300 <= status < 400:
         return CopilotError(f"{settings.host} redirects to another address. Enter that address as the base URL.")
     if 400 <= status < 500 and re.search(r"\btools?\b|tool[_ -](use|call|choice)|function.?call", detail, re.I) \
@@ -258,6 +315,7 @@ def _http_error(settings: Settings, status: int, detail: str) -> CopilotError:
 
 
 def _request(settings: Settings, path: str, payload: Optional[dict], timeout: float, token: Token) -> dict:
+    _check_transport(settings)
     key = settings.key()
     _check_key(key)
     headers = {"Accept": "application/json", "User-Agent": "cms50-manager"}
@@ -549,6 +607,7 @@ _TIME = re.compile(
     r"(?<![\d:.])(?:(?P<date>\d{4}-\d{2}-\d{2})(?:T|,?\s+(?:at\s+)?))?"
     r"(?P<h>\d{1,2}):(?P<m>\d{2})(?::(?P<s>\d{2})(?:\.\d+)?)?"
     r"(?:\s?(?P<half>[AaPp])\.?[Mm]\b)?(?![\d:]|\.\d)")
+_RANGE = re.compile(r"\.?\s*(?:[-\u2010-\u2015\u2212]|(?:to|until|till|through|and)\b)\s*", re.I)
 
 
 @dataclass(frozen=True)
@@ -578,8 +637,9 @@ class TimeRef:
 
 def find_times(text: str) -> list[TimeRef]:
     """Clock times in a text. An hour of one digit counts only with a date or
-    AM/PM: "0:00:45" is a duration."""
-    out = []
+    AM/PM: "0:00:45" is a duration. The end of a range that starts with a date is
+    on that date too, or on the next day if the clock passed midnight."""
+    out: list[TimeRef] = []
     for m in _TIME.finditer(text):
         if len(m["h"]) == 1 and not m["date"] and not m["half"]:
             continue
@@ -589,8 +649,13 @@ def find_times(text: str) -> list[TimeRef]:
                 if not 1 <= hour <= 12:
                     continue
                 hour = hour % 12 + (12 if m["half"] in "Pp" else 0)
-            out.append(TimeRef(m.start(), m.end(), date.fromisoformat(m["date"]) if m["date"] else None,
-                               time(hour, int(m["m"]), int(m["s"] or 0)), m["s"] is not None))
-        except ValueError:                  # not a time, such as 25:00
+            clock = time(hour, int(m["m"]), int(m["s"] or 0))
+            day = date.fromisoformat(m["date"]) if m["date"] else None
+            first = out[-1] if out else None
+            if not day and first and first.day and _RANGE.fullmatch(text, first.end, m.start()):
+                begin = first.clock if m["s"] else first.clock.replace(second=0)
+                day = first.day + timedelta(days=clock < begin)
+            out.append(TimeRef(m.start(), m.end(), day, clock, m["s"] is not None))
+        except (ValueError, OverflowError):     # not a time, such as 25:00
             continue
     return out

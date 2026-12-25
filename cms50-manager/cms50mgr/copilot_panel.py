@@ -26,7 +26,7 @@ FONT = "Segoe UI"
 INK, MUTED, LINE = "#1f2937", "#6b7280", "#e5e7eb"
 PANEL, PAPER = "#f8fafc", "white"
 ACCENT, ACCENT_DARK, ACCENT_SOFT = "#2563eb", "#1d4ed8", "#eff6ff"
-ERROR, ERROR_SOFT = "#b91c1c", "#fef2f2"
+ERROR, ERROR_SOFT, WARN = "#b91c1c", "#fef2f2", "#b45309"
 DISCLAIMER = "Not a diagnosis. Check figures against the chart; ask your doctor."
 INTRO = ("Ask about the recording on the chart, or start with a button above.\n"
          "Times in the answers are links: click one to see that moment on the chart.")
@@ -35,6 +35,11 @@ STEPS = {"list_sessions": "Listing sessions", "get_session_summary": "Reading th
          "get_posture_correlation": "Comparing positions", "get_desat_events": "Looking up dips",
          "slice_waveform": "Reading the waveform", "compare_sessions": "Comparing sessions",
          "generate_doctor_brief": "Preparing the brief"}
+
+
+def lan_notice(s: Settings) -> str:
+    return ("Not encrypted: others on your network could read what is sent."
+            if s.place == "network" and not s.encrypted else "")
 
 
 def parse_markdown(text: str) -> list[tuple[str, str, list[tuple[int, int, str]]]]:
@@ -134,7 +139,11 @@ class CopilotPanel:
         self.server_label = tk.Label(foot, textvariable=self.server_var, background=PANEL, font=(FONT, 8),
                                      anchor="w", justify="left", wraplength=self.WIDTH - 30)
         self.server_label.pack(fill="x")
-        tk.Label(foot, text=DISCLAIMER, background=PANEL, foreground=MUTED, font=(FONT, 8), anchor="w").pack(fill="x")
+        self.disclaimer = tk.Label(foot, text=DISCLAIMER, background=PANEL, foreground=MUTED, font=(FONT, 8),
+                                   anchor="w", justify="left", wraplength=self.WIDTH - 70)
+        self.disclaimer.pack(fill="x")
+        for label in (self.server_label, self.disclaimer):       # text widths depend on the fonts and the DPI
+            label.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(1, e.width - 8)))
 
         box = tk.Frame(f, background=PAPER, highlightthickness=1, highlightbackground="#d1d5db",
                        highlightcolor=ACCENT)
@@ -190,9 +199,11 @@ class CopilotPanel:
     def _show_server(self) -> None:
         s = self.settings
         where = PLACES.get(s.place)
-        self.server_var.set(f"{s.model or 'Model not chosen'}, {s.host} ({where})" if where else
-                            f"⚠ {s.host}: readings, session names and notes are sent over the internet")
-        self.server_label.configure(foreground=MUTED if where else "#b45309")
+        plain = lan_notice(s)
+        text = (f"{s.model or 'Model not chosen'}, {s.host} ({where})" if where else
+                f"⚠ {s.host}: readings, session names and notes are sent over the internet")
+        self.server_var.set(text + (f"\n⚠ {plain}" if plain else ""))
+        self.server_label.configure(foreground=WARN if plain or not where else MUTED)
 
     # ---------- the conversation on screen ----------
     def _insert(self, *parts) -> None:
@@ -388,8 +399,15 @@ class CopilotPanel:
             self.dialog = SettingsDialog(self)
 
     def apply_settings(self, settings: Settings) -> None:
+        """Save and use the settings. Another address gets nothing of the conversation so far."""
         copilot.save_settings(self.path, settings)
+        moved = settings.base_url != self.settings.base_url
+        if moved:
+            self.cancel()
         self.settings = settings
+        if moved and self.history:
+            self.history = []
+            self._note(f"New conversation: {settings.host} doesn't receive the questions and answers above.")
         self._show_server()
 
 
@@ -409,7 +427,11 @@ class SettingsDialog:
         self.url_var = tk.StringVar(value=s.base_url)
         self.model_var = tk.StringVar(value=s.model)
         self.key_var = tk.StringVar(value=s.api_key)
+        self.env_var = tk.BooleanVar(value=s.use_env_key)
+        self.notice_var = tk.StringVar(value=lan_notice(s))
         self.result_var = tk.StringVar()
+        self._origin = s.origin                  # the server that the key fields belong to
+        self._keys: dict[str, tuple[str, bool]] = {}     # key fields of the other addresses typed here
 
         def row(r: int, label: str, widget, hint: str) -> None:
             ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", padx=(0, 12))
@@ -421,23 +443,58 @@ class SettingsDialog:
             "https://api.openai.com/v1"))
         row(0, "Base URL", self.url_box,
             "An OpenAI-compatible server. A model on your own computer keeps your recordings there. Any other "
-            "address receives the readings, session names and notes that the model looks up.")
+            "address receives the readings, session names and notes that the model looks up. Outside your own "
+            "network it must start with https://.")
+        ttk.Label(f, textvariable=self.notice_var, foreground=WARN, wraplength=430, justify="left").grid(
+            row=2, column=1, sticky="w")
         self.model_box = ttk.Combobox(f, textvariable=self.model_var)
-        row(2, "Model", self.model_box, "It must support tool calling. Test the connection to fill this list.")
+        row(3, "Model", self.model_box, "It must support tool calling. Test the connection to fill this list.")
         self.key_box = ttk.Entry(f, textvariable=self.key_var, show="•")
-        row(4, "API key", self.key_box,
-            f"Optional. If empty, {' or '.join(copilot.KEY_VARIABLES)} from the environment is used. "
+        row(5, "API key", self.key_box,
+            f"Optional, and only for this server: it's cleared if you enter another one. "
             f"Saved in {copilot.CONFIG_NAME} next to the library.")
+        self.env_box = ttk.Checkbutton(f, variable=self.env_var,
+                                       text="If empty, send this server the key from the environment")
+        row(7, "", self.env_box, f"From {' or '.join(copilot.KEY_VARIABLES)}.")
         self.result = ttk.Label(f, textvariable=self.result_var, wraplength=520, justify="left")
-        self.result.grid(row=6, column=0, columnspan=2, sticky="w", pady=(0, 10))
+        self.result.grid(row=9, column=0, columnspan=2, sticky="w", pady=(0, 10))
         buttons = ttk.Frame(f)
-        buttons.grid(row=7, column=0, columnspan=2, sticky="ew")
+        buttons.grid(row=10, column=0, columnspan=2, sticky="ew")
         self.btn_test = ttk.Button(buttons, text="Test Connection / Fetch Models", command=self.test)
         self.btn_test.pack(side="left")
         self.btn_save = ttk.Button(buttons, text="Save", command=self.save)
         self.btn_save.pack(side="right")
         ttk.Button(buttons, text="Cancel", command=self.close).pack(side="right", padx=6)
         self.url_box.focus_set()
+        self.url_var.trace_add("write", self._url_edited)
+        for var in (self.key_var, self.env_var):
+            var.trace_add("write", self._drop_test)
+
+    def _url_edited(self, *_) -> None:
+        """Keep each key with its server: one typed or saved for an address never goes to another."""
+        self._drop_test()
+        try:
+            typed = copilot.make_settings(self.url_var.get())
+        except CopilotError:
+            typed = None
+        self.notice_var.set(lan_notice(typed) if typed else "")
+        origin = typed.origin if typed else ""
+        if origin == self._origin:
+            return
+        self._keys[self._origin] = self.key_var.get(), self.env_var.get()
+        key, use_env = self._keys.get(origin, ("", False)) if origin else ("", False)
+        self._origin = origin
+        self.key_var.set(key)
+        self.env_var.set(use_env)
+        self.model_box["values"] = ()            # the other server's
+
+    def _drop_test(self, *_) -> None:
+        """Forget a running test and its result: they're about what the fields said before."""
+        if self.token:
+            self.token.cancel()
+            self.token = None
+            self.btn_test["state"] = "normal"
+        self.result_var.set("")
 
     def _say(self, text: str, color: str) -> None:
         self.result_var.set(text)
@@ -445,7 +502,8 @@ class SettingsDialog:
 
     def _read(self) -> Optional[Settings]:
         try:
-            return copilot.make_settings(self.url_var.get(), self.model_var.get(), self.key_var.get())
+            return copilot.make_settings(self.url_var.get(), self.model_var.get(), self.key_var.get(),
+                                         self.env_var.get(), self._origin)
         except CopilotError as e:
             self._say(str(e), ERROR)
             return None
@@ -476,7 +534,8 @@ class SettingsDialog:
 
     def _tested(self, token: copilot.Token, settings: Settings, models: list[str], error: str) -> None:
         if token is not self.token:
-            return                               # the dialog was closed
+            return                               # the dialog was closed or its fields edited
+        self.token = None
         self.btn_test["state"] = "normal"
         if error:
             self._say(error, ERROR)
@@ -487,7 +546,7 @@ class SettingsDialog:
         text = f"{settings.host} answered and lists {len(models)} model{'' if len(models) == 1 else 's'}."
         model = self.model_var.get().strip()
         if model and model not in models:
-            self._say(f"{text} {model} isn't one of them.", "#b45309")
+            self._say(f"{text} {model} isn't one of them.", WARN)
         else:
             self._say(text + ("" if model else " Choose one."), "#15803d")
 
